@@ -42,6 +42,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.key
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.annotation.StringRes
@@ -610,7 +611,11 @@ internal fun ApprovalCard(
                 )
             }
             state.pendingTools.forEach { approval ->
-                ToolApprovalRow(
+                key(approval.id) {
+                    var expanded by rememberSaveable(approval.id, approval.parked) { mutableStateOf(!approval.parked) }
+                    if (approval.parked && !expanded) {
+                        TextButton(onClick = { expanded = true }) { Text(stringResource(R.string.pending_input_parked)) }
+                    } else ToolApprovalRow(
                     approval = approval,
                     answer = state.toolAnswers[approval.id].orEmpty(),
                     confirmation = state.toolConfirmations[approval.id].orEmpty(),
@@ -619,6 +624,7 @@ internal fun ApprovalCard(
                     onApprove = { onToolDecision(approval, true) },
                     onReject = { onToolDecision(approval, false) },
                 )
+                }
             }
             state.patchProposals.forEach { proposal ->
                 PatchProposalRow(
@@ -981,6 +987,7 @@ internal fun QueueCard(
     onRemove: (GatewayQueuedMessage) -> Unit,
     onClear: () -> Unit,
     onEdit: ((GatewayQueuedMessage) -> Unit)? = null,
+    onIndependent: ((GatewayQueuedMessage) -> Unit)? = null,
 ) {
     if (state.queuedMessages.isEmpty()) {
         return
@@ -1005,6 +1012,7 @@ internal fun QueueCard(
                     message = message,
                     connected = state.status == ConnectionStatus.Connected,
                     onSendNow = { onSendNow(message) },
+                    onIndependent = onIndependent?.let { { it(message) } },
                     onRemove = { onRemove(message) },
                     onEdit = onEdit?.takeIf { message.text != null && message.sessionId != null }?.let { { it(message) } },
                 )
@@ -1020,6 +1028,7 @@ private fun QueuedMessageRow(
     onSendNow: () -> Unit,
     onRemove: () -> Unit,
     onEdit: (() -> Unit)? = null,
+    onIndependent: (() -> Unit)? = null,
 ) {
     Surface(
         color = MaterialTheme.colorScheme.surfaceVariant,
@@ -1058,6 +1067,9 @@ private fun QueuedMessageRow(
                 }
                 Button(onClick = onSendNow, enabled = connected) {
                     Text(stringResource(R.string.send_now_button))
+                }
+                if (onIndependent != null) {
+                    OutlinedButton(onClick = onIndependent, enabled = connected) { Text(stringResource(R.string.queue_run_independent)) }
                 }
                 OutlinedButton(onClick = onRemove, enabled = connected) {
                     Text(stringResource(R.string.remove_queue_button))

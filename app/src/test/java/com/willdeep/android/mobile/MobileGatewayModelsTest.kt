@@ -11,6 +11,16 @@ import java.util.Base64
 
 class MobileGatewayModelsTest {
     @Test
+    fun parkedHumanGateRetainsIdentityAndAnswerRequirement() {
+        val event = parseGatewayEvent("""{"type":"tool.pending","session_id":"original-session","payload":{"id":"original-gate","tool_name":"ask_user","requires_answer":true,"parked":true}}""") as GatewayEvent.ToolPending
+        assertEquals("original-gate", event.approval.id)
+        assertEquals("original-session", event.approval.sessionId)
+        assertTrue(event.approval.parked)
+        assertTrue(event.approval.requiresAnswer)
+        val legacy = parseGatewayEvent("""{"type":"tool.pending","payload":{"id":"legacy","tool_name":"approval"}}""") as GatewayEvent.ToolPending
+        assertFalse(legacy.approval.parked)
+    }
+    @Test
     fun pairingPayloadParsesQrContent() {
         val payload = PairingPayload.parse(
             """

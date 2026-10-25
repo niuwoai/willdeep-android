@@ -1074,6 +1074,10 @@ private fun configureSession(payload: JSONObject) {
         updateQueue(message, "send_now", R.string.queue_send_now_log)
     }
 
+    fun runQueuedIndependently(message: GatewayQueuedMessage) {
+        updateQueue(message, "run_independently", R.string.queue_run_independent)
+    }
+
     fun beginQueueEdit(message: GatewayQueuedMessage) {
         val text = message.text ?: return
         if (message.sessionId == null) return

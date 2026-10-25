@@ -206,6 +206,7 @@ fun SessionDetailScreen(
                 onToolConfirmationChange = viewModel::updateToolConfirmation,
                 onPatchDecision = viewModel::decidePatch,
                 onSendQueuedNow = viewModel::sendQueuedNow,
+                onSendQueuedIndependently = viewModel::runQueuedIndependently,
                 onEditQueued = viewModel::beginQueueEdit,
                 onRemoveQueued = viewModel::removeQueuedMessage,
                 onClearQueue = viewModel::clearQueue,
@@ -276,6 +277,7 @@ fun SessionDetailScreen(
                             QueueCard(
                                 state = scopedState,
                                 onSendNow = viewModel::sendQueuedNow,
+                                onIndependent = viewModel::runQueuedIndependently,
                                 onRemove = viewModel::removeQueuedMessage,
                                 onClear = viewModel::clearQueue,
                                 onEdit = viewModel::beginQueueEdit,
@@ -413,6 +415,7 @@ private fun MessageInputBar(
     onRemoveQueued: (com.willdeep.android.mobile.GatewayQueuedMessage) -> Unit,
     onClearQueue: () -> Unit,
     onEditQueued: ((com.willdeep.android.mobile.GatewayQueuedMessage) -> Unit)? = null,
+    onSendQueuedIndependently: ((com.willdeep.android.mobile.GatewayQueuedMessage) -> Unit)? = null,
 ) {
     val pickerLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.PickMultipleVisualMedia(maxItems = 6)
@@ -578,6 +581,7 @@ private fun MessageInputBar(
                 onToolConfirmationChange = onToolConfirmationChange,
                 onPatchDecision = onPatchDecision,
                 onSendQueuedNow = onSendQueuedNow,
+                onSendQueuedIndependently = onSendQueuedIndependently,
                 onEditQueued = onEditQueued,
                 onRemoveQueued = onRemoveQueued,
                 onClearQueue = onClearQueue,
@@ -942,6 +946,7 @@ private fun ComposerReviewDock(
     onRemoveQueued: (com.willdeep.android.mobile.GatewayQueuedMessage) -> Unit,
     onClearQueue: () -> Unit,
     onEditQueued: ((com.willdeep.android.mobile.GatewayQueuedMessage) -> Unit)? = null,
+    onSendQueuedIndependently: ((com.willdeep.android.mobile.GatewayQueuedMessage) -> Unit)? = null,
 ) {
     val hasApprovals = state.pendingTools.isNotEmpty() || state.patchProposals.isNotEmpty()
     val hasQueue = state.queuedMessages.isNotEmpty()
@@ -984,6 +989,7 @@ private fun ComposerReviewDock(
             QueueCard(
                 state = state,
                 onSendNow = onSendQueuedNow,
+                onIndependent = onSendQueuedIndependently,
                 onRemove = onRemoveQueued,
                 onClear = onClearQueue,
                 onEdit = onEditQueued,

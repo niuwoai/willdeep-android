@@ -33,8 +33,8 @@ android {
         applicationId = "com.willdeep.android"
         minSdk = 33
         targetSdk = 36
-        versionCode = 126
-        versionName = "1.26.0-rc8"
+        versionCode = 128
+        versionName = "1.27.0-rc2"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         val umengAppKey = getConfigValue("UMENG_APPKEY")
@@ -51,6 +51,11 @@ android {
     }
 
     buildTypes {
+        debug {
+            if (providers.gradleProperty("deferredQa").orNull == "true") {
+                applicationIdSuffix = ".deferredqa"
+            }
+        }
         release {
             isMinifyEnabled = false
             proguardFiles(

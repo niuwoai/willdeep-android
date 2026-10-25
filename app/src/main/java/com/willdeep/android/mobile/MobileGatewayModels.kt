@@ -283,6 +283,7 @@ data class PendingToolApproval(
     val requiresAnswer: Boolean,
     val requiresConfirmation: Boolean = false,
     val sessionId: String?,
+    val parked: Boolean = false,
 )
 
 data class PatchProposal(
@@ -637,6 +638,7 @@ private fun JSONObject.toPendingToolApproval(sessionId: String?): PendingToolApp
         },
         requiresAnswer = requiresAnswer,
         requiresConfirmation = requiresConfirmation,
+        parked = optBoolean("parked", false),
         sessionId = firstString("session_id").ifBlank { sessionId },
     )
 }
