@@ -338,4 +338,20 @@
     <string name="approval_mode_read_only">Read-only workspace</string>
     <string name="composer_models_partial">The provider model catalog is unavailable. Only configured models are shown. Reopen later to refresh.</string>
     <string name="composer_configuration_legacy">This desktop version does not support immediate changes. Selections are submitted with your next message; support depends on the desktop version.</string>
+    <string name="error_lan_certificate_missing">The LAN pairing is missing its scanned certificate. Scan the computer’s pairing code again.</string>
+    <string name="lan_new_chat">New chat</string>
+    <string name="lan_create_waiting">Waiting for the computer to confirm the new chat.</string>
+    <string name="lan_create_accepted">Chat created. Waiting for the computer to share it with this device.</string>
+    <string name="lan_create_disconnected">Chat creation is still pending. Reconnect to check its status.</string>
+    <string name="lan_create_unknown">The computer has yet to confirm the new chat.</string>
+    <string name="lan_create_rejected">The computer declined to create the chat.</string>
+    <string name="lan_create_unavailable">The computer created the chat. Ask it to share the chat with this device.</string>
+    <string name="lan_create_storage_failed">Couldn’t save the request on this device. Try again.</string>
+    <string name="lan_create_check_status">Check status</string>
+    <string name="lan_select_waiting">Switching chats…</string>
+    <string name="error_lan_relay_forbidden">This LAN pairing must not use a relay or fallback endpoints. Scan the current LAN code again.</string>
+    <string name="lan_message_not_confirmed">The computer has not confirmed this message yet. Your draft is kept; you can check status and try again without sending a duplicate.</string>
+    <string name="lan_read_only_hint">Read-only link. This computer has not granted you permission to send messages.</string>
+    <string name="lan_send_waiting">Your message was received but not yet confirmed by the computer. It will clear once accepted.</string>
+    <string name="lan_controls_hidden">Configuration and review controls are disabled for this limited connection.</string>
 </resources>

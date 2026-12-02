@@ -337,5 +337,21 @@
     <string name="composer_capability_loading">正在等待远程电脑上报可选项。</string>
     <string name="approval_mode_read_only">工作区只读</string>
     <string name="composer_models_partial">供应商模型目录查询失败，当前仅显示已配置模型。可稍后重新打开刷新。</string>
-    <string name="composer_configuration_legacy">此电脑版本不支持即时修改；选择将在发送消息时提交，是否生效取决于电脑版本。</string>
+    <string name="composer_configuration_legacy">此电脑版本不支持即时修改。选择将在发送消息时提交，是否生效取决于电脑版本。</string>
+    <string name="error_lan_certificate_missing">局域网配对缺少证书。请重新扫描电脑上的配对码。</string>
+    <string name="lan_new_chat">新建聊天</string>
+    <string name="lan_create_waiting">正在等待电脑确认新聊天。</string>
+    <string name="lan_create_accepted">聊天已创建，正在等待电脑共享给此设备。</string>
+    <string name="lan_create_disconnected">新建聊天仍待确认。重新连接后会查询结果。</string>
+    <string name="lan_create_unknown">电脑尚未确认新聊天。</string>
+    <string name="lan_create_rejected">电脑拒绝了新建聊天请求。</string>
+    <string name="lan_create_unavailable">聊天已创建，请在电脑上向此设备共享聊天。</string>
+    <string name="lan_create_storage_failed">无法在此设备保存请求。请重试。</string>
+    <string name="lan_create_check_status">查询状态</string>
+    <string name="lan_select_waiting">正在切换聊天…</string>
+    <string name="error_lan_relay_forbidden">该局域网配对禁用中继与回退端点。请重新扫描当前局域网码。</string>
+    <string name="lan_message_not_confirmed">电脑尚未确认此消息。你的草稿已保留；可再次查询状态，不会重复发送。</string>
+    <string name="lan_read_only_hint">只读连接。此电脑尚未赋予你发送消息的权限。</string>
+    <string name="lan_send_waiting">消息已收到但尚未被电脑确认，确认后即清空。</string>
+    <string name="lan_controls_hidden">此受限连接已禁用配置与审批等入口。</string>
 </resources>

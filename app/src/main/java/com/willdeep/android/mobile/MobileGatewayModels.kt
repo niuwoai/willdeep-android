@@ -29,6 +29,7 @@ data class PairingPayload(
     val relayBaseUrl: String? = null,
     val relayRoom: String? = null,
     val relayToken: String? = null,
+    val certificateDer: String? = null,
 ) {
     fun isExpired(now: Instant = Instant.now()): Boolean {
         val expiry = expiresAt.takeIf { it.isNotBlank() }?.let(Instant::parse) ?: return false
@@ -44,6 +45,9 @@ data class PairingPayload(
             !relayRoom.isNullOrBlank() &&
             !relayToken.isNullOrBlank()
     }
+
+    /** A LAN gateway pins its self-signed certificate by scanning its DER as the trust anchor. */
+    fun hasCertificateAnchor(): Boolean = !certificateDer.isNullOrBlank()
 
     companion object {
         fun parse(raw: String): PairingPayload {
@@ -75,6 +79,11 @@ data class PairingPayload(
                     .ifBlank { if (hasAnyRelayField) DEFAULT_PAIRING_DESKTOP_NAME else "" }
                 val expiresAt = json.optString("expires_at").trim()
                     .ifBlank { if (hasAnyRelayField) DEFAULT_PAIRING_EXPIRES_AT else "" }
+                val certificateDer = json.optString("certificate_der").trim().takeIf { it.isNotBlank() }
+                if (certificateDer != null) {
+                    // Reject bytes that are not a parseable X.509 certificate before any network I/O.
+                    CertificateTrustAnchor.identityForDer(certificateDer)
+                }
                 if (
                     baseUrl.isBlank() ||
                     pairingToken.isBlank() ||
@@ -84,13 +93,26 @@ data class PairingPayload(
                 ) {
                     throw InvalidPairingPayloadException()
                 }
-                val fallbackBaseUrls = normalizedFallbackBaseUrls(
-                    baseUrl = baseUrl,
-                    explicitFallbacks = json.optJSONArray("fallback_base_urls"),
-                    fragment = baseUrlRaw.toHttpUrlOrNull()?.fragment,
-                    port = baseHttpUrl.port,
-                    scheme = baseHttpUrl.scheme,
-                )
+                // 受限局域网网关（MuseTerm mobile-lan）禁用中继与回退：认证书锚点时，
+                // 任何 relay / fallback 字段都是伪造或多余，直接拒绝。
+                if (certificateDer != null && hasAnyRelayField) {
+                    throw InvalidPairingPayloadException()
+                }
+                val fallbackBaseUrls = if (certificateDer != null) {
+                    // LAN-pinned pairing must not fall back to any other endpoint or hint.
+                    if (json.has("fallback_base_urls") || baseUrlRaw.toHttpUrlOrNull()?.fragment != null) {
+                        throw InvalidPairingPayloadException()
+                    }
+                    emptyList()
+                } else {
+                    normalizedFallbackBaseUrls(
+                        baseUrl = baseUrl,
+                        explicitFallbacks = json.optJSONArray("fallback_base_urls"),
+                        fragment = baseUrlRaw.toHttpUrlOrNull()?.fragment,
+                        port = baseHttpUrl.port,
+                        scheme = baseHttpUrl.scheme,
+                    )
+                }
                 Instant.parse(expiresAt)
                 return PairingPayload(
                     baseUrl = baseUrl,
@@ -102,6 +124,7 @@ data class PairingPayload(
                     relayBaseUrl = relayBaseUrl,
                     relayRoom = relayRoom.ifBlank { null },
                     relayToken = relayToken.ifBlank { null },
+                    certificateDer = certificateDer,
                 )
             } catch (error: InvalidPairingPayloadException) {
                 throw error
@@ -412,6 +435,45 @@ data class GatewayEnvelope(
     }
 }
 
+/**
+ * A LAN-restricted host accepts only `message.send` with an explicit session id and a payload
+ * carrying exactly `{text: <original>}`. The text is not trimmed and no other fields are added.
+ */
+internal fun restrictedLanSendEnvelope(
+    requestId: String,
+    sessionId: String,
+    text: String,
+): GatewayEnvelope {
+    return GatewayEnvelope(
+        id = requestId,
+        type = "message.send",
+        sessionId = sessionId,
+        payload = JSONObject().put("text", text),
+    )
+}
+
+internal const val LAN_CREATE_OPERATION = "session.create"
+
+internal fun restrictedLanCreateEnvelope(requestId: String): GatewayEnvelope =
+    GatewayEnvelope(id = requestId, type = LAN_CREATE_OPERATION)
+
+internal fun restrictedLanCreateStatusEnvelope(requestId: String): GatewayEnvelope = GatewayEnvelope(
+    type = "request.status",
+    payload = JSONObject().put("request_id", requestId).put("operation", LAN_CREATE_OPERATION),
+)
+
+/** A read-only reconciliation lookup for an in-flight request; never resends the side effect. */
+internal fun restrictedLanStatusEnvelope(
+    requestId: String,
+    sessionId: String?,
+): GatewayEnvelope {
+    return GatewayEnvelope(
+        type = "request.status",
+        sessionId = sessionId,
+        payload = JSONObject().put("request_id", requestId),
+    )
+}
+
 sealed interface GatewayEvent {
     data object Connected : GatewayEvent
     data object Disconnected : GatewayEvent
@@ -427,8 +489,12 @@ sealed interface GatewayEvent {
         val queuedMessages: List<GatewayQueuedMessage>,
         val messages: List<GatewayMessage>,
         val worktrees: List<GatewayWorktree>,
+        val isRestrictedLan: Boolean = false,
+        val canSend: Boolean = false,
+        val canCreate: Boolean = false,
     ) : GatewayEvent
 
+    data class SessionCreated(val requestId: String, val sessionId: String) : GatewayEvent
     data class SessionUpsert(val session: GatewaySession, val commandId: String? = null) : GatewayEvent
     data class Ack(val commandId: String?, val commandType: String, val sessionId: String?) : GatewayEvent
     data class Error(val commandId: String?, val message: String) : GatewayEvent
@@ -445,6 +511,20 @@ sealed interface GatewayEvent {
     data class FileLoaded(val commandId: String?, val file: GatewayFile) : GatewayEvent
     data class WorkspacesUpdated(val workspaces: List<GatewayWorkspace>) : GatewayEvent
     data class CapabilitiesUpdated(val capabilities: GatewayCapabilities, val sessionId: String? = null) : GatewayEvent
+    data class RoundTripAccepted(
+        val requestId: String,
+        val turnId: String?,
+        val commandType: String,
+        val sessionId: String?,
+        val rawId: String?,
+        val status: String = "accepted",
+    ) : GatewayEvent
+    data class RequestStatus(
+        val requestId: String,
+        val status: String,
+        val sessionId: String?,
+        val operation: String? = null,
+    ) : GatewayEvent
     data class Raw(val type: String) : GatewayEvent
 }
 
@@ -469,22 +549,27 @@ fun parsePairingClaim(raw: String): PairingClaim {
     )
 }
 
+private fun JSONObject.protocolString(key: String): String? = (opt(key) as? String)?.takeIf { it.isNotBlank() }
+
 fun parseGatewayEvent(raw: String): GatewayEvent {
     val json = JSONObject(raw)
-    val id = json.optString("id").ifBlank { null }
+    val id = json.protocolString("id")
     val type = json.optString("type")
     val payload = json.optJSONObject("payload") ?: JSONObject()
-    val sessionId = json.optString("session_id").ifBlank { null }
+    val sessionId = json.protocolString("session_id")
     return when (type) {
         "state.snapshot" -> GatewayEvent.Snapshot(
             sessions = payload.optJSONArray("sessions").toSessions(),
-            activeSessionId = payload.optString("active_session_id").ifBlank { null },
+            activeSessionId = payload.protocolString("active_session_id"),
             pendingTools = payload.optJSONArray("pending_tools").toPendingToolApprovals(),
             patchProposals = payload.optJSONArray("patch_proposals").toPatchProposals(),
             jobs = payload.optJSONArray("jobs").toJobs(),
             queuedMessages = payload.optJSONArray("queued_messages").toQueuedMessages(),
             messages = payload.optJSONArray("messages").toMessages(),
             worktrees = payload.optJSONArray("worktree_changes").toWorktrees(),
+            isRestrictedLan = payload.optBoolean("museterm_lan", false),
+            canSend = payload.optBoolean("can_send", false),
+            canCreate = payload.optBoolean("can_create", false),
         )
         "session.upsert" -> GatewayEvent.SessionUpsert(payload.getJSONObject("session").toSession(), id)
         "ack" -> payload.toAckEvent(id, sessionId)
@@ -506,12 +591,43 @@ fun parseGatewayEvent(raw: String): GatewayEvent {
         "job.updated" -> GatewayEvent.JobUpdated(payload.toJob(sessionId))
         "workspace.list" -> GatewayEvent.WorkspacesUpdated(payload.optJSONArray("workspaces").toWorkspaces())
         "capabilities.updated" -> GatewayEvent.CapabilitiesUpdated(payload.toCapabilities(), sessionId)
+        "request.status" -> {
+            val operation = payload.protocolString("operation")
+            val isCreation = operation == LAN_CREATE_OPERATION
+            GatewayEvent.RequestStatus(
+                requestId = payload.protocolString("request_id") ?: if (isCreation) "" else id.orEmpty(),
+                status = payload.protocolString("status")?.lowercase() ?: "unknown",
+                sessionId = payload.protocolString("session_id") ?: sessionId.takeUnless { isCreation },
+                operation = operation,
+            )
+        }
         else -> GatewayEvent.Raw(type)
     }
 }
 
 private fun JSONObject.toAckEvent(commandId: String?, sessionId: String?): GatewayEvent {
     val commandType = optString("type", "command")
+    if (commandType == LAN_CREATE_OPERATION && protocolString("status") == "accepted") {
+        val requestId = protocolString("request_id")
+        val createdSessionId = protocolString("session_id")
+        if (requestId != null && requestId == commandId && createdSessionId != null && createdSessionId == sessionId) {
+            return GatewayEvent.SessionCreated(requestId, createdSessionId)
+        }
+    }
+    if (commandType == "message.send" && (has("request_id") || has("turn_id"))) {
+        val requestId = firstString("request_id").ifBlank { commandId ?: firstString("id") }
+        val turnId = firstString("turn_id").ifBlank { null }
+        if (requestId.isNotBlank()) {
+            return GatewayEvent.RoundTripAccepted(
+                requestId = requestId,
+                turnId = turnId,
+                commandType = commandType,
+                sessionId = firstString("session_id").ifBlank { sessionId },
+                rawId = commandId,
+                status = firstString("status").ifBlank { "accepted" }.lowercase(),
+            )
+        }
+    }
     if (commandType == "diff.get" && optString("diff").isNotBlank()) {
         return GatewayEvent.PatchDiffLoaded(
             commandId = commandId,

@@ -113,6 +113,7 @@ fun HomeScreen(
     onOpenAttention: () -> Unit = {},
     onOpenDiagnostics: () -> Unit = {},
     onRemoteComputerIdentityChange: (String, String, String) -> Unit = { _, _, _ -> },
+    onCheckLanCreation: () -> Unit = {},
 ) {
     val isPaired = state.isPaired
     val isConnected = state.status == ConnectionStatus.Connected
@@ -135,7 +136,9 @@ fun HomeScreen(
             )
         },
         floatingActionButton = {
-            if (isPaired) {
+            if (isPaired && (!state.isRestrictedLan ||
+                    (isConnected && state.canCreate && state.pendingLanCreateId == null))
+            ) {
                 ExtendedFloatingActionButton(
                     onClick = {
                         if (isConnected) onCreateSession() else onConnect()
@@ -143,7 +146,9 @@ fun HomeScreen(
                     icon = {
                         Icon(painter = painterResource(R.drawable.ic_add), contentDescription = null)
                     },
-                    text = { Text(stringResource(R.string.new_session_button)) },
+                    text = {
+                        Text(stringResource(if (state.isRestrictedLan) R.string.lan_new_chat else R.string.new_session_button))
+                    },
                     containerColor = MaterialTheme.colorScheme.primary,
                     contentColor = MaterialTheme.colorScheme.onPrimary,
                 )
@@ -158,6 +163,7 @@ fun HomeScreen(
                 .padding(horizontal = 20.dp),
         ) {
             Spacer(Modifier.height(6.dp))
+            if (state.isRestrictedLan) LanCreateStatus(state, onCheckLanCreation)
             if (!isPaired) {
                 NotPairedBody(
                     state = state,
@@ -197,7 +203,7 @@ fun HomeScreen(
             }
         }
     }
-    if (state.workspacePickerVisible) {
+    if (!state.isRestrictedLan && state.workspacePickerVisible) {
         WorkspacePickerDialog(
             workspaces = state.workspaces,
             recentPaths = state.recentWorkspacePaths,
@@ -208,6 +214,27 @@ fun HomeScreen(
             onRetry = onWorkspacePickerRetry,
             onSelect = onWorkspaceSelected,
         )
+    }
+}
+
+@Composable
+private fun LanCreateStatus(state: MobileGatewayUiState, onCheck: () -> Unit) {
+    val isConnected = state.status == ConnectionStatus.Connected
+    val text = when {
+        state.pendingLanCreateId != null && !isConnected -> R.string.lan_create_disconnected
+        state.lanCreateNotice == LanCreateNotice.Waiting -> R.string.lan_create_waiting
+        state.lanCreateNotice == LanCreateNotice.Accepted -> R.string.lan_create_accepted
+        state.lanCreateNotice == LanCreateNotice.Unknown -> R.string.lan_create_unknown
+        state.lanCreateNotice == LanCreateNotice.Rejected -> R.string.lan_create_rejected
+        state.lanCreateNotice == LanCreateNotice.Unavailable -> R.string.lan_create_unavailable
+        state.lanCreateNotice == LanCreateNotice.StorageFailed -> R.string.lan_create_storage_failed
+        else -> return
+    }
+    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+        Text(stringResource(text), modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
+        if (isConnected && state.lanCreateNotice == LanCreateNotice.Unknown) {
+            TextButton(onClick = onCheck) { Text(stringResource(R.string.lan_create_check_status)) }
+        }
     }
 }
 
@@ -566,7 +593,7 @@ private fun PairedBody(
             )
         }
         val attentionCount = state.pendingTools.size + state.patchProposals.size
-        if (attentionCount > 0) {
+        if (!state.isRestrictedLan && attentionCount > 0) {
             Spacer(Modifier.height(8.dp))
             AttentionSummaryCard(
                 approvalCount = state.pendingTools.count { !it.requiresAnswer } + state.patchProposals.size,
@@ -1673,7 +1700,8 @@ private fun HomeSessionCard(
     onPatchDecision: (PatchProposal, Boolean) -> Unit,
     onClick: () -> Unit,
 ) {
-    val hasReview = reviewState.pendingTools.isNotEmpty() || reviewState.patchProposals.isNotEmpty()
+    val hasReview = !reviewState.isRestrictedLan &&
+        (reviewState.pendingTools.isNotEmpty() || reviewState.patchProposals.isNotEmpty())
     Card(
         shape = RoundedCornerShape(18.dp),
         colors = CardDefaults.cardColors(
