@@ -1,6 +1,20 @@
 # Product Overview
 
-> Last updated: 2026-10-24 | Current version: v1.26.0-rc8
+> Last updated: 2026-12-02 | Current version: v1.27.0-rc1
+
+## Same-network MuseTerm continuation (LAN)
+
+- Scan a MuseTerm LAN pairing QR that carries a base64 DER `certificate_der`. That certificate becomes the sole trust anchor for the pairing and is stored in encrypted credentials; OkHttp keeps hostname verification and still refuses HTTP/SSL redirects.
+- LAN-pinned pairings reject relay and fallback fields/endpoints. The phone connects only to the scanned `base_url`, so a captive or redirected network cannot move the session elsewhere.
+- A `state.snapshot` with `museterm_lan:true` marks a restricted host. It is read-only by default. `can_create` only says whether a new chat may be requested; `can_send` applies to the single `active_session_id` of this WebSocket. The snapshot lists only granted sessions and never exposes workspace paths or other devices.
+- When the host grants `can_create`, the home screen shows “New chat”. The phone sends `session.create` with a UUID id and an empty payload only; the chat opens only after the host ACK (matching `request_id`, new `session_id`) and the new session appears in a snapshot, read-only until the Mac grants it individually.
+- `session.select` switches between granted chats on this WebSocket. Each chat keeps its own history and unsent draft, and sending pauses while a switch waits for the host’s snapshot.
+- A create request id is persisted per host, so a lost ACK is reconciled with a read-only `request.status` lookup (`operation:"session.create"`). The phone never repeats the create; `unknown` keeps the pending state and offers a manual status check.
+- Restricted hosts hide or disable configuration, attachments, approvals, queues and jobs. The composer is text-only and keeps leading/trailing whitespace verbatim.
+- Sending through the WebSocket is not acceptance. The draft and a persistent UUID request id survive disconnect and process death until the host ACKs the matching `request_id`; when the outcome is unknown the phone only performs a read-only `request.status` lookup and never auto-resends.
+- Revoking a pairing removes only that host. Approval notifications are not raised for, and cannot be executed against, a restricted LAN host. Disconnecting keeps sessions, histories, drafts, and any pending create request visible; reconnect uses read-only lookups instead of replaying actions.
+
+## Recent changes
 
 - 会话创建等待远端匹配回执后跳转，后续发送固定到新会话；隐藏内部系统消息。
 - Android 支持队列完整正文编辑、立即发送、删除与清空；Mac / Rust 网关使用一致的队列消息 ID、正文与旧文本冲突检测。编辑保留已有附件，保存等待宿主确认，失败或断线保留草稿；旧宿主缺少完整正文时不允许编辑截断预览。

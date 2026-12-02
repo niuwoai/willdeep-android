@@ -112,6 +112,14 @@ fun SessionDetailScreen(
         )
     }
     var selectedTab by remember { mutableStateOf(SessionDetailTab.Conversation) }
+    LaunchedEffect(state.isRestrictedLan) {
+        if (state.isRestrictedLan) selectedTab = SessionDetailTab.Conversation
+    }
+    val visibleTabs = if (state.isRestrictedLan) {
+        listOf(SessionDetailTab.Conversation)
+    } else {
+        SessionDetailTab.entries
+    }
     val listState = rememberLazyListState()
     val conversationMessages = scopedState.conversationMessages.filter { it.hasDisplayableBody() }
     val visibleConversationMessages = conversationMessages.takeLast(24)
@@ -220,6 +228,7 @@ fun SessionDetailScreen(
                 .padding(padding),
         ) {
             SessionDetailTabs(
+                tabs = visibleTabs,
                 selected = selectedTab,
                 onSelected = { selectedTab = it },
             )
@@ -306,6 +315,7 @@ fun SessionDetailScreen(
 
 @Composable
 private fun SessionDetailTabs(
+    tabs: List<SessionDetailTab>,
     selected: SessionDetailTab,
     onSelected: (SessionDetailTab) -> Unit,
 ) {
@@ -316,6 +326,7 @@ private fun SessionDetailTabs(
     ) {
       Row(modifier = Modifier.padding(4.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
         SessionDetailTab.entries.forEach { tab ->
+            if (tab !in tabs) return@forEach
             val active = selected == tab
             Surface(
                 shape = RoundedCornerShape(10.dp),
@@ -419,13 +430,23 @@ private fun MessageInputBar(
     ) { uris -> uris.forEach { onAddAttachment(it) } }
 
     val isConnected = state.status == ConnectionStatus.Connected
-    val canSend = isConnected && (state.messageText.isNotBlank() || state.attachments.isNotEmpty())
+    val canSend = if (state.isRestrictedLan) {
+        // A LAN-restricted host only accepts a message when it granted can_send; attachments are not supported.
+        isConnected && state.canSend && state.pendingSend == null && state.messageText.isNotBlank()
+    } else {
+        isConnected && (state.messageText.isNotBlank() || state.attachments.isNotEmpty())
+    }
     val placeholder = when {
         state.status == ConnectionStatus.AwaitingDesktop -> {
             stringResource(R.string.composer_placeholder_waiting_mac)
         }
         !isConnected -> stringResource(R.string.composer_placeholder_offline)
-        isResponding -> stringResource(R.string.composer_placeholder_queue)
+        state.isRestrictedLan && state.pendingSessionSelectionId != null -> stringResource(R.string.lan_select_waiting)
+        state.isRestrictedLan && !state.canSend -> stringResource(R.string.lan_read_only_hint)
+        state.pendingSend?.sessionId == state.selectedSessionId && state.pendingSend != null -> {
+            stringResource(R.string.lan_send_waiting)
+        }
+        isResponding && !state.isRestrictedLan -> stringResource(R.string.composer_placeholder_queue)
         else -> stringResource(R.string.composer_placeholder)
     }
     var activePicker by remember { mutableStateOf<CapabilityPickerKind?>(null) }
@@ -503,35 +524,44 @@ private fun MessageInputBar(
                     )
                 }
             }
-            RunControlStrip(
-                state = state,
-                onOpenPicker = { activePicker = it; onRequestCapabilities() },
-            )
+            if (!state.isRestrictedLan) {
+                RunControlStrip(
+                    state = state,
+                    onOpenPicker = { activePicker = it; onRequestCapabilities() },
+                )
+            }
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                    .padding(
+                        start = 14.dp,
+                        end = 14.dp,
+                        top = 10.dp,
+                        bottom = if (state.isRestrictedLan) 10.dp else 4.dp,
+                    ),
                 verticalAlignment = Alignment.Bottom,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                IconButton(
-                    onClick = {
-                        pickerLauncher.launch(
-                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                        )
-                    },
-                    enabled = isConnected,
-                    modifier = Modifier.size(40.dp),
-                ) {
-                    Icon(
-                        painter = painterResource(R.drawable.ic_add),
-                        contentDescription = stringResource(R.string.composer_add_image),
-                        tint = if (isConnected) {
-                            MaterialTheme.colorScheme.onSurfaceVariant
-                        } else {
-                            MaterialTheme.colorScheme.outline
+                if (!state.isRestrictedLan) {
+                    IconButton(
+                        onClick = {
+                            pickerLauncher.launch(
+                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                            )
                         },
-                    )
+                        enabled = isConnected,
+                        modifier = Modifier.size(40.dp),
+                    ) {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_add),
+                            contentDescription = stringResource(R.string.composer_add_image),
+                            tint = if (isConnected) {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            } else {
+                                MaterialTheme.colorScheme.outline
+                            },
+                        )
+                    }
                 }
                 Surface(
                     shape = RoundedCornerShape(22.dp),
@@ -569,19 +599,29 @@ private fun MessageInputBar(
                         )
                     }
                 }
-                ComposerSendButton(canSend = canSend, isResponding = isResponding, onSend = onSend)
+                ComposerSendButton(canSend = canSend, isResponding = isResponding && !state.isRestrictedLan, onSend = onSend)
             }
-            ComposerReviewDock(
-                state = state,
-                onToolDecision = onToolDecision,
-                onToolAnswerChange = onToolAnswerChange,
-                onToolConfirmationChange = onToolConfirmationChange,
-                onPatchDecision = onPatchDecision,
-                onSendQueuedNow = onSendQueuedNow,
-                onEditQueued = onEditQueued,
-                onRemoveQueued = onRemoveQueued,
-                onClearQueue = onClearQueue,
-            )
+            if (state.isRestrictedLan) {
+                // A LAN-restricted host exposes no approvals, patches, jobs, or queued requests.
+                Text(
+                    text = stringResource(R.string.lan_controls_hidden),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.outline,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                )
+            } else {
+                ComposerReviewDock(
+                    state = state,
+                    onToolDecision = onToolDecision,
+                    onToolAnswerChange = onToolAnswerChange,
+                    onToolConfirmationChange = onToolConfirmationChange,
+                    onPatchDecision = onPatchDecision,
+                    onSendQueuedNow = onSendQueuedNow,
+                    onEditQueued = onEditQueued,
+                    onRemoveQueued = onRemoveQueued,
+                    onClearQueue = onClearQueue,
+                )
+            }
         }
     }
     CapabilityPickerSheet(

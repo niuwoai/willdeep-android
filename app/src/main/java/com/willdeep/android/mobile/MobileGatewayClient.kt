@@ -23,11 +23,21 @@ class MobileGatewayClient(
         .readTimeout(0, TimeUnit.SECONDS)
         .pingInterval(5, TimeUnit.SECONDS)
         .build(),
+    private val certificateDer: String? = null,
 ) {
-    // Do not forward pairing payloads or bearer credentials through redirects.
-    private val httpClient = httpClient.newBuilder()
+    // A scanned LAN DER is the only trust anchor. Hostname verification is preserved (OkHttp's
+    // default); only the CA store is replaced so the self-signed gateway certificate is accepted.
+    private val httpClient: OkHttpClient = httpClient.newBuilder()
         .followRedirects(false)
         .followSslRedirects(false)
+        .also { builder ->
+            if (!certificateDer.isNullOrBlank()) {
+                builder.sslSocketFactory(
+                    CertificateTrustAnchor.sslContextForDer(certificateDer).socketFactory,
+                    CertificateTrustAnchor.trustManagerForDer(certificateDer),
+                )
+            }
+        }
         .build()
     private var webSocket: WebSocket? = null
 
@@ -80,7 +90,6 @@ class MobileGatewayClient(
             .build()
         val listener = object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
-                this@MobileGatewayClient.webSocket = webSocket
                 trySend(GatewayEvent.Connected)
                 webSocket.send(GatewayEnvelope(type = "session.list").toJsonString())
             }
@@ -123,8 +132,15 @@ class MobileGatewayClient(
         webSocket = null
     }
 
-    private companion object {
+    /** Test-only view of the configured client so redirect and hostname-verification policy is verifiable. */
+    internal fun httpClientForTest(): OkHttpClient = httpClient
+
+    companion object {
         val JSON = "application/json; charset=utf-8".toMediaType()
+
+        fun default(): MobileGatewayClient = MobileGatewayClient()
+
+        fun pinnedTo(certificateDer: String?): MobileGatewayClient = MobileGatewayClient(certificateDer = certificateDer)
     }
 }
 

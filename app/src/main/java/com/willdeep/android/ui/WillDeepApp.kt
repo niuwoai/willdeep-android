@@ -87,8 +87,15 @@ fun WillDeepApp(
     val lifecycleOwner = LocalLifecycleOwner.current
     var screen by rememberSaveable { mutableStateOf("home") }
 
-    LaunchedEffect(state.createdSessionId) {
-        if (state.createdSessionId != null) screen = "session"
+    LaunchedEffect(state.selectedMacId, state.createdSessionId) {
+        val createdSessionId = state.createdSessionId ?: return@LaunchedEffect
+        screen = "session"
+        viewModel.consumeLanCreatedSession(createdSessionId)
+    }
+    LaunchedEffect(state.isRestrictedLan, state.status, state.selectedSessionId) {
+        if (state.isRestrictedLan && state.status == ConnectionStatus.Connected &&
+            state.selectedSessionId == null && screen == "session"
+        ) screen = "home"
     }
 
     LaunchedEffect(sharedMessageVersion) {
@@ -100,7 +107,7 @@ fun WillDeepApp(
     LaunchedEffect(attentionActionVersion) {
         val request = attentionAction ?: return@LaunchedEffect
         viewModel.handleAttentionAction(request)
-        if (attentionActionVersion > 0) {
+        if (attentionActionVersion > 0 && !state.isRestrictedLan) {
             screen = "session"
         }
     }
@@ -158,10 +165,12 @@ fun WillDeepApp(
             state = state,
             versionName = BuildConfig.VERSION_NAME,
             onScanClick = { screen = "scanner" },
-            onCreateSession = { viewModel.openWorkspacePicker() },
+            onCreateSession = {
+                if (state.isRestrictedLan) viewModel.createLanSession() else viewModel.openWorkspacePicker()
+            },
+            onCheckLanCreation = viewModel::checkLanCreation,
             onSelectSession = { id ->
-                viewModel.selectSession(id)
-                screen = "session"
+                if (viewModel.selectSession(id)) screen = "session"
             },
             onConnect = viewModel::connect,
             onDisconnect = viewModel::disconnect,

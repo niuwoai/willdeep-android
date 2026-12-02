@@ -1,5 +1,35 @@
 # Changelog
 
+## [1.27.0-rc1] - 2026-12-02
+
+### Added
+- 支持 MuseTerm 同网局域网接续：扫描二维码中的 `certificate_der`，把它作为该配对唯一的自签名证书信任锚，写入加密凭据；OkHttp 仍执行主机名验证，只替换 CA 信任库，并继续禁止 HTTP/SSL 重定向。
+- 局域网配对禁用中继与回退端点：带证书的配对若出现 `relay_*` 或 `fallback_base_urls` 直接拒绝，连接只使用扫码得到的 `base_url`。
+- 解析受限局域网快照 `museterm_lan:true`、`can_create` 与当前会话的 `can_send`；默认只读，授权后仅允许 `message.send` 的纯文本消息。
+- 新增受限宿主“新建聊天”入口：仅在 `can_create:true` 且已连接时显示；手机发送只有 UUID 与 `payload:{}` 的 `session.create`，不带本机工作区路径或配置。
+- 宿主 `session.create` 回执按 `request_id`、回执 `session_id` 与新会话快照关联后才打开新聊天；新会话默认不可发送，需 Mac 逐条授权。
+- 同一 WebSocket 内按授权会话发送 `session.select`，切换后使用宿主返回的该会话 `can_send`；多会话各自保留独立历史与未发送草稿。
+- 新增持久创建请求 ID（按宿主凭据隔离）与只读 `request.status`（`operation:"session.create"`）对账；ACK 丢失时只查原请求，绝不重复创建。
+- 受限宿主隐藏或禁用新建会话、附件、供应商/模型/技能/专家/插件配置、审批与队列等入口，只保留对话与文本发送。
+- 发送不再裁剪首尾空白：局域网 `message.send` 载荷严格保持 `{text:原文}`。
+
+### Fixed
+- WebSocket 发送成功不再视为宿主已受理：保留草稿与持久 UUID request ID，直到收到匹配 `request_id` 的宿主 ACK（`turn_id`、`status:'accepted'`）才清空。
+- 结果未知时只发送只读的 `request.status`（`{session_id, payload:{request_id}}`）对账，按 `accepted|unknown|rejected` 处理，断线重连绝不自动重送副作用。
+- 断线或进程被杀后从加密存储恢复待发草稿与 request ID；配对撤销只移除当前宿主，不再清空其他已配对电脑。
+- 受限宿主的审批通知不延迟执行：不弹出审批通知，且忽略迟到的通知审批动作。
+- 切换电脑或会话后，旧连接迟到的快照、ACK 与消息不再写入当前界面；断线保留会话、历史、草稿与待确认/待查询的创建请求。
+- 局域网会话不再携带 `workspace_path`；未共享任何会话的空快照仍显示新建权限（若宿主授予）。
+
+### Validation
+- 新增 JVM 测试覆盖证书锚点唯一性、拒绝中继/回退、受限快照与 ACK/request.status 解析、原文不裁剪、凭据与待发记录加密编解码、重定向与主机名验证策略。
+- 新增 JVM 测试 `LanChatStateTest` 覆盖 `can_create` 独立于 `can_send`、空快照新建权限、授权会话过滤、按会话独立历史/草稿、切换等待宿主确认、创建请求/回执/状态查询关联、创建请求 JSON 不含路径或配置。
+- 新增 Compose 仪器测试（仅编译，不接真实设备/账号）验证受限宿主的只读态与隐藏入口、授权后的纯文本发送、无建权时隐藏入口、有建权时显示“新建聊天”、授权多会话的点击切换。
+
+### Known limitations
+- 本轮未连接真实设备、真实 Daemon 或真实账号；局域网 TLS 与通知链路仅做 JVM/Compose 级验证。
+- 未接真实设备，Compose 仪器测试只完成编译，未在模拟器或手机上执行。
+
 ## [1.26.0-rc8] - 2026-10-24
 
 ### Fixed
