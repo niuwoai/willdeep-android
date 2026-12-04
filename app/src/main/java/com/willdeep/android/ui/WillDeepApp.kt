@@ -2,6 +2,7 @@
 
 package com.willdeep.android.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -87,9 +88,32 @@ fun WillDeepApp(
     val lifecycleOwner = LocalLifecycleOwner.current
     var screen by rememberSaveable { mutableStateOf("home") }
 
-    LaunchedEffect(state.createdSessionId) {
-        if (state.createdSessionId != null) screen = "session"
+    LaunchedEffect(state.selectedMacId, state.createdSessionId) {
+        val createdSessionId = state.createdSessionId ?: return@LaunchedEffect
+        screen = "session"
+        viewModel.consumeLanCreatedSession(createdSessionId)
     }
+    LaunchedEffect(state.selectedMacId, state.museTermControl.initialSessionId, screen) {
+        val hostId = state.selectedMacId ?: return@LaunchedEffect
+        val sessionId = state.museTermControl.initialSessionId ?: return@LaunchedEffect
+        if (screen == "home" && viewModel.consumeInitialControlSession(hostId, sessionId)) {
+            screen = "session"
+        }
+    }
+    val awaitingPublicHost = state.isPairingPublicRelay || state.isAwaitingPublicHostSnapshot
+    val hideConversation = awaitingPublicHost ||
+        (state.isRestrictedLan && state.status == ConnectionStatus.Connected && state.selectedSessionId == null)
+    val hideAttention = awaitingPublicHost || state.isRestrictedLan
+    val requestedScreen = screen
+    val visibleScreen = when (requestedScreen) {
+        "session" -> if (hideConversation) "home" else requestedScreen
+        "attention" -> if (hideAttention) "home" else requestedScreen
+        else -> requestedScreen
+    }
+    LaunchedEffect(requestedScreen, visibleScreen) {
+        if (requestedScreen != visibleScreen && screen == requestedScreen) screen = visibleScreen
+    }
+    BackHandler(enabled = state.isMuseTermControl && screen == "session") { screen = "home" }
 
     LaunchedEffect(sharedMessageVersion) {
         viewModel.importSharedMessage(sharedMessageText)
@@ -100,7 +124,7 @@ fun WillDeepApp(
     LaunchedEffect(attentionActionVersion) {
         val request = attentionAction ?: return@LaunchedEffect
         viewModel.handleAttentionAction(request)
-        if (attentionActionVersion > 0) {
+        if (attentionActionVersion > 0 && !state.isRestrictedLan) {
             screen = "session"
         }
     }
@@ -122,7 +146,7 @@ fun WillDeepApp(
         }
     }
 
-    when (screen) {
+    when (visibleScreen) {
         "scanner" -> ScannerScreen(
             onBack = { screen = "home" },
             onPayloadScanned = { payload ->
@@ -158,10 +182,12 @@ fun WillDeepApp(
             state = state,
             versionName = BuildConfig.VERSION_NAME,
             onScanClick = { screen = "scanner" },
-            onCreateSession = { viewModel.openWorkspacePicker() },
+            onCreateSession = {
+                if (state.isRestrictedLan) viewModel.createLanSession() else viewModel.openWorkspacePicker()
+            },
+            onCheckLanCreation = viewModel::checkLanCreation,
             onSelectSession = { id ->
-                viewModel.selectSession(id)
-                screen = "session"
+                if (viewModel.selectSession(id)) screen = "session"
             },
             onConnect = viewModel::connect,
             onDisconnect = viewModel::disconnect,

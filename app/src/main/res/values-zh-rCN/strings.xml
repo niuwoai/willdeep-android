@@ -98,6 +98,9 @@
     <string name="error_confirmation_required">批准这个危险级工具前，需要输入 confirm。</string>
     <string name="error_gateway_protocol_mismatch">Gateway 协议不匹配：%1$s。</string>
     <string name="error_gateway_pairing_not_allowed">Mac Mobile Gateway 当前不允许配对。</string>
+    <string name="error_lan_certificate_mismatch">网关证书与配对码中的指纹不一致，已在连接前停止配对。</string>
+    <string name="error_lan_pairing_invalidated">配对码已失效。请在 MuseTerm 刷新配对码，然后重新扫描。</string>
+    <string name="error_public_relay_unavailable">无法通过加密中继连接到电脑。请检查网络并保持 MuseTerm 开启，然后重试。</string>
     <string name="error_gateway_health_target_missing">请先粘贴配对 payload，或先与 Mac 配对后再检查 Gateway 健康状态。</string>
     <string name="error_pairing_payload_invalid">请扫描 WillDeep 当前的 HTTPS 配对二维码，已不再支持明文 HTTP 网络网关。</string>
     <string name="error_gateway_secure_transport_required">此配对使用不安全的 HTTP 网关。请扫描安全中继或 HTTPS 网关的当前二维码；原有配对数据已保留。</string>
@@ -185,6 +188,7 @@
     <string name="remote_computer_platform">电脑系统（手动标记）</string>
     <string name="remote_computer_unknown">系统未标记</string>
     <string name="remote_computer_macos">macOS</string>
+    <string name="remote_computer_museterm">MuseTerm</string>
     <string name="remote_computer_linux">Linux</string>
     <string name="remote_computer_windows">Windows</string>
     <string name="remote_computer_identity">%1$s · %2$s · #%3$s</string>
@@ -292,6 +296,7 @@
     <string name="diagnostics_unavailable">不可用</string>
     <string name="diagnostics_route">当前路径</string>
     <string name="diagnostics_route_lan">局域网直连</string>
+    <string name="diagnostics_route_public">互联网加密中继</string>
     <string name="diagnostics_route_tailscale">Tailscale</string>
     <string name="diagnostics_latency">Gateway 延迟</string>
     <string name="diagnostics_latency_value">%1$d ms</string>
@@ -337,5 +342,26 @@
     <string name="composer_capability_loading">正在等待远程电脑上报可选项。</string>
     <string name="approval_mode_read_only">工作区只读</string>
     <string name="composer_models_partial">供应商模型目录查询失败，当前仅显示已配置模型。可稍后重新打开刷新。</string>
-    <string name="composer_configuration_legacy">此电脑版本不支持即时修改；选择将在发送消息时提交，是否生效取决于电脑版本。</string>
+    <string name="composer_configuration_legacy">此电脑版本不支持即时修改。选择将在发送消息时提交，是否生效取决于电脑版本。</string>
+    <string name="error_lan_certificate_missing">局域网配对缺少证书。请重新扫描电脑上的配对码。</string>
+    <string name="museterm_control_title">MuseTerm 控制空间</string>
+    <string name="museterm_connecting">正在连接 MuseTerm…</string>
+    <string name="museterm_preparing_chat">正在等待 MuseTerm 准备聊天…</string>
+    <string name="museterm_no_chats">还没有聊天。</string>
+    <string name="museterm_untitled_chat">未命名聊天</string>
+    <string name="lan_new_chat">新建聊天</string>
+    <string name="lan_create_waiting">正在等待电脑确认新聊天。</string>
+    <string name="lan_create_accepted">聊天已创建，正在等待电脑共享给此设备。</string>
+    <string name="lan_create_disconnected">新建聊天仍待确认。重新连接后会查询结果。</string>
+    <string name="lan_create_unknown">电脑尚未确认新聊天。</string>
+    <string name="lan_create_rejected">电脑拒绝了新建聊天请求。</string>
+    <string name="lan_create_unavailable">聊天已创建，请在电脑上向此设备共享聊天。</string>
+    <string name="lan_create_storage_failed">无法在此设备保存请求。请重试。</string>
+    <string name="lan_create_check_status">查询状态</string>
+    <string name="lan_select_waiting">正在切换聊天…</string>
+    <string name="error_lan_relay_forbidden">该局域网配对禁用中继与回退端点。请重新扫描当前局域网码。</string>
+    <string name="lan_message_not_confirmed">电脑尚未确认此消息。你的草稿已保留；可再次查询状态，不会重复发送。</string>
+    <string name="lan_read_only_hint">只读连接。此电脑尚未赋予你发送消息的权限。</string>
+    <string name="lan_send_waiting">消息已收到但尚未被电脑确认，确认后即清空。</string>
+    <string name="lan_controls_hidden">此受限连接已禁用配置与审批等入口。</string>
 </resources>

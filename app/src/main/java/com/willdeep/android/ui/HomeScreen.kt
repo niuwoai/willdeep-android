@@ -113,14 +113,18 @@ fun HomeScreen(
     onOpenAttention: () -> Unit = {},
     onOpenDiagnostics: () -> Unit = {},
     onRemoteComputerIdentityChange: (String, String, String) -> Unit = { _, _, _ -> },
+    onCheckLanCreation: () -> Unit = {},
 ) {
     val isPaired = state.isPaired
     val isConnected = state.status == ConnectionStatus.Connected
+    val isControl = state.isMuseTermControl && !state.isPairingPublicRelay
 
     Scaffold(
         topBar = {
             TopAppBar(
-                title = {},
+                title = {
+                    if (isControl) Text(stringResource(R.string.museterm_control_title))
+                },
                 actions = {
                     IconButton(onClick = onScanClick) {
                         Icon(
@@ -135,7 +139,9 @@ fun HomeScreen(
             )
         },
         floatingActionButton = {
-            if (isPaired) {
+            if (isPaired && !state.isPairingPublicRelay && (!state.isRestrictedLan ||
+                    (isConnected && state.canCreate && state.pendingLanCreateId == null))
+            ) {
                 ExtendedFloatingActionButton(
                     onClick = {
                         if (isConnected) onCreateSession() else onConnect()
@@ -143,7 +149,9 @@ fun HomeScreen(
                     icon = {
                         Icon(painter = painterResource(R.drawable.ic_add), contentDescription = null)
                     },
-                    text = { Text(stringResource(R.string.new_session_button)) },
+                    text = {
+                        Text(stringResource(if (state.isRestrictedLan) R.string.lan_new_chat else R.string.new_session_button))
+                    },
                     containerColor = MaterialTheme.colorScheme.primary,
                     contentColor = MaterialTheme.colorScheme.onPrimary,
                 )
@@ -158,7 +166,10 @@ fun HomeScreen(
                 .padding(horizontal = 20.dp),
         ) {
             Spacer(Modifier.height(6.dp))
-            if (!isPaired) {
+            if (state.isRestrictedLan && !state.isPairingPublicRelay) LanCreateStatus(state, onCheckLanCreation)
+            if (state.isPairingPublicRelay) {
+                MuseTermHostPreparation(state, onConnect, Modifier.weight(1f))
+            } else if (!isPaired) {
                 NotPairedBody(
                     state = state,
                     onScanClick = onScanClick,
@@ -197,7 +208,7 @@ fun HomeScreen(
             }
         }
     }
-    if (state.workspacePickerVisible) {
+    if (!state.isRestrictedLan && state.workspacePickerVisible) {
         WorkspacePickerDialog(
             workspaces = state.workspaces,
             recentPaths = state.recentWorkspacePaths,
@@ -208,6 +219,27 @@ fun HomeScreen(
             onRetry = onWorkspacePickerRetry,
             onSelect = onWorkspaceSelected,
         )
+    }
+}
+
+@Composable
+private fun LanCreateStatus(state: MobileGatewayUiState, onCheck: () -> Unit) {
+    val isConnected = state.status == ConnectionStatus.Connected
+    val text = when {
+        state.pendingLanCreateId != null && !isConnected -> R.string.lan_create_disconnected
+        state.lanCreateNotice == LanCreateNotice.Waiting -> R.string.lan_create_waiting
+        state.lanCreateNotice == LanCreateNotice.Accepted -> R.string.lan_create_accepted
+        state.lanCreateNotice == LanCreateNotice.Unknown -> R.string.lan_create_unknown
+        state.lanCreateNotice == LanCreateNotice.Rejected -> R.string.lan_create_rejected
+        state.lanCreateNotice == LanCreateNotice.Unavailable -> R.string.lan_create_unavailable
+        state.lanCreateNotice == LanCreateNotice.StorageFailed -> R.string.lan_create_storage_failed
+        else -> return
+    }
+    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+        Text(stringResource(text), modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
+        if (isConnected && state.lanCreateNotice == LanCreateNotice.Unknown) {
+            TextButton(onClick = onCheck) { Text(stringResource(R.string.lan_create_check_status)) }
+        }
     }
 }
 
@@ -565,8 +597,16 @@ private fun PairedBody(
                 onScanClick = onScanClick,
             )
         }
+        if (state.isAwaitingPublicHostSnapshot) {
+            MuseTermHostPreparation(state, onConnect, Modifier.weight(1f))
+            return@Column
+        }
+        if (state.isMuseTermControl) {
+            MuseTermControlSessions(state, onSelectSession, Modifier.weight(1f))
+            return@Column
+        }
         val attentionCount = state.pendingTools.size + state.patchProposals.size
-        if (attentionCount > 0) {
+        if (!state.isRestrictedLan && attentionCount > 0) {
             Spacer(Modifier.height(8.dp))
             AttentionSummaryCard(
                 approvalCount = state.pendingTools.count { !it.requiresAnswer } + state.patchProposals.size,
@@ -688,6 +728,68 @@ private fun PairedBody(
 }
 
 @Composable
+private fun MuseTermHostPreparation(state: MobileGatewayUiState, onConnect: () -> Unit, modifier: Modifier) {
+    val canRetry = !state.isPairingPublicRelay &&
+        state.status in setOf(ConnectionStatus.Disconnected, ConnectionStatus.Error)
+    val text = when {
+        canRetry -> state.errorMessage?.takeIf(String::isNotBlank) ?: stringResource(R.string.status_disconnected)
+        state.isTransportConnected && !state.isPairingPublicRelay -> stringResource(R.string.museterm_preparing_chat)
+        else -> stringResource(R.string.museterm_connecting)
+    }
+    Column(
+        modifier = modifier.fillMaxWidth().padding(horizontal = 16.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically),
+    ) {
+        if (!canRetry) CircularProgressIndicator(modifier = Modifier.size(22.dp), strokeWidth = 2.dp)
+        Text(text, style = MaterialTheme.typography.bodyLarge)
+        if (canRetry) {
+            FilledTonalButton(onClick = onConnect) { Text(stringResource(R.string.connect_button)) }
+        }
+    }
+}
+
+@Composable
+private fun MuseTermControlSessions(
+    state: MobileGatewayUiState,
+    onSelectSession: (String) -> Unit,
+    modifier: Modifier,
+) {
+    LazyColumn(
+        modifier = modifier.fillMaxWidth(),
+        contentPadding = PaddingValues(top = 12.dp, bottom = 96.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        if (state.sessions.isEmpty()) {
+            item {
+                Text(
+                    text = stringResource(R.string.museterm_no_chats),
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+        items(state.sessions, key = { it.id }) { session ->
+            Surface(
+                onClick = { onSelectSession(session.id) },
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(18.dp),
+                color = if (session.id == state.selectedSessionId) MaterialTheme.colorScheme.surfaceVariant
+                    else MaterialTheme.colorScheme.surface,
+            ) {
+                Text(
+                    text = session.title.ifBlank { stringResource(R.string.museterm_untitled_chat) },
+                    style = MaterialTheme.typography.titleMedium,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
+}
+
+@Composable
 private fun RemoteMacSelector(
     state: MobileGatewayUiState,
     onClick: () -> Unit,
@@ -723,7 +825,7 @@ private fun RemoteMacSelector(
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
-                    painter = painterResource(remoteComputerIcon(selectedMac?.computerPlatform.orEmpty())),
+                    painter = painterResource(remoteComputerIcon(selectedMac?.computerPlatform.orEmpty(), selectedMac?.isMuseTerm == true)),
                     contentDescription = null,
                     tint = statusColor,
                     modifier = Modifier.size(21.dp),
@@ -952,7 +1054,7 @@ private fun RemoteMacPickerSheet(
                         horizontalArrangement = Arrangement.spacedBy(11.dp),
                     ) {
                         Icon(
-                            painter = painterResource(remoteComputerIcon(mac.computerPlatform)),
+                            painter = painterResource(remoteComputerIcon(mac.computerPlatform, mac.isMuseTerm)),
                             contentDescription = null,
                             tint = if (selected && state.status == ConnectionStatus.Connected) {
                                 Color(0xFF2F9E44)
@@ -1673,7 +1775,8 @@ private fun HomeSessionCard(
     onPatchDecision: (PatchProposal, Boolean) -> Unit,
     onClick: () -> Unit,
 ) {
-    val hasReview = reviewState.pendingTools.isNotEmpty() || reviewState.patchProposals.isNotEmpty()
+    val hasReview = !reviewState.isRestrictedLan &&
+        (reviewState.pendingTools.isNotEmpty() || reviewState.patchProposals.isNotEmpty())
     Card(
         shape = RoundedCornerShape(18.dp),
         colors = CardDefaults.cardColors(

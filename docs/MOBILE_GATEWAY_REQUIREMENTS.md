@@ -1,6 +1,83 @@
 # WillDeep Android Mobile Gateway Requirements
 
-> Last updated: 2026-09-23 | Android version: v1.25.0-rc6 | Protocol: mobile-gateway.v1
+> Last updated: 2026-12-05 | Android version: v1.29.0-rc2 (build 132) | Protocol: mobile-gateway.v1
+
+## MuseTerm control space
+
+- The host opts into the dedicated control space with the optional JSON boolean `museterm_control` in `state.snapshot.payload`. Android requires both `museterm_lan` and `museterm_control` to be JSON `true`. Legacy restricted snapshots without the marker keep the existing view. Ordinary WillDeep snapshots use the existing workspace view.
+
+```json
+{"type":"state.snapshot","payload":{"museterm_lan":true,"museterm_control":true,
+ "active_session_id":"<session>","sessions":[{"id":"<session>","title":"..."}],
+ "can_create":true,"can_send":true,"messages":[]}}
+```
+- The host prepares the initial chat and sends the restricted snapshot with `active_session_id`, the granted `sessions`, `can_create` and `can_send`. Android opens the host-selected chat once after QR pairing if that ID is in `sessions`. If the first control snapshot has no granted active chat, Android shows the list. Android sends no command to initialize or select the host-prepared chat on first entry.
+- Further snapshots and reconnects do not trigger this pairing navigation. Switching credentials clears the control marker and pending navigation. Android discards events from the previously selected credential and waits for the newly selected host's snapshot to determine its mode.
+- The control space shows granted chats and a text composer. `can_create` and `can_send` retain their existing meaning, and mobile requests reuse the restricted ACK and idempotency rules below. The marker grants no terminal input or other command permissions. Workspace browsing, approvals and attachments remain unavailable in the control space.
+- A successful `MTR1:` claim leaves Android in the connection or chat preparation view until the first snapshot arrives. A lost connection offers a retry. See [Public internet pairing](PUBLIC_RELAY_PAIRING.md).
+
+| Area | Expected |
+|---|---|
+| Marker | Only JSON `true` on both `museterm_lan` and `museterm_control` enables the control space; strings, missing keys, or `false` keep the existing view. |
+| First open | After QR pairing, the first snapshot opens the granted `active_session_id` once; without a granted active chat the list stays open. |
+| Repeat navigation | Later snapshots, returning to the list, and reconnects do not force the chat open again; Android sends no initial select or create command. |
+| Host switch | A newly selected computer starts without the control marker or pending navigation; events from the previous host are ignored. |
+| Permissions | `can_create`/`can_send`, ACK, idempotency and no-auto-resend rules are unchanged; the marker grants no terminal input. |
+| Legacy | Snapshots without the control marker keep the existing restricted or ordinary WillDeep behavior. |
+
+## LAN-restricted MuseTerm gateway (v1.27.0-rc1)
+
+MuseTerm can expose a same-network gateway directly over HTTPS. The QR pairing JSON is:
+
+```json
+{
+  "base_url": "https://192.168.1.20:9443",
+  "pairing_token": "pair-token",
+  "protocol_version": "mobile-gateway.v1",
+  "desktop_name": "MuseTerm",
+  "expires_at": "2026-12-02T12:00:00Z",
+  "certificate_der": "<base64 DER>"
+}
+```
+
+Transport rules:
+
+- The scanned `certificate_der` is the **only** trust anchor for that pairing. Android builds an SSL context containing exactly that certificate; the system CA store is not consulted. Hostname verification stays enabled (the certificate carries an IP SAN matching `base_url`), and HTTP/SSL redirects stay disabled.
+- Relay fields (`relay_base_url`, `relay_room`, `relay_token`) and `fallback_base_urls` are rejected when a certificate anchor is present. A LAN-pinned credential connects to its `base_url` only.
+- The anchor is stored in encrypted credentials. Its SHA-256 identity keys the pairing so re-pairing the same host keeps one entry and revoking it removes only that host.
+
+Restricted snapshot and send protocol:
+
+- `state.snapshot.payload` may carry `museterm_lan: true`, `can_create: bool`, `can_send: bool`, `active_session_id`, and only the sessions granted to this device (an empty `sessions` list when none are shared). `can_create` means only “this device may request a new chat”; it is independent of `can_send`, and an empty snapshot still carries it. `can_send` applies to that WebSocket's current `active_session_id`. The phone never receives a workspaces list, local Mac paths, or grants for other devices.
+- A restricted host is read-only until `can_send` is true for the selected chat. Then the only writes are `message.send`, `session.select`, and `session.create` (when `can_create` is true), plus read-only `session.list` and `request.status`. Attachments, queue, config, approvals, stop, patches and all other commands remain disabled.
+- `message.send` uses a UUID envelope id, an explicit `session_id`, and payload exactly `{"text": "<original>"}`. The text is not trimmed.
+- `session.select` switches this WebSocket between granted chats: `{"type":"session.select","session_id":"<granted>"}`. The host acknowledges and reports `can_send` for its new `active_session_id`. Until that snapshot arrives the phone pauses sending. Each chat keeps its own history and unsent draft; a selection ack with a different session id is ignored.
+- `session.create` is only sent when `can_create` is true: `{"id":"<uuid>","type":"session.create","payload":{}}`. It carries no `session_id`, workspace path, config, provider or model. The phone persists the request id per host before sending, so it survives process death and is never reused for another host; a new request is not sent while one is pending.
+- A successful create ACK is `{"id":"<original id>","type":"ack","session_id":"<new>","payload":{"type":"session.create","status":"accepted","request_id":"<original id>","session_id":"<new>"}}`. The phone accepts it only when `request_id` equals the id it sent and both session ids match, and opens the new chat only once a snapshot lists that session (or a selection confirms it). The new session is read-only until the Mac grants `can_send` for it individually.
+- When the ACK is lost, the phone sends only `{"id":"<new query uuid>","type":"request.status","payload":{"request_id":"<original id>","operation":"session.create"}}`. The host replies `type=request.status` with `payload {request_id, operation:"session.create", status:"accepted"|"rejected"|"unknown", session_id?}`. The phone correlates on the original request id and ignores any other lookup. `accepted` without a session id shows “ask the Mac to share the chat”; `rejected` clears the request; `unknown` keeps it and offers a manual check. The create is never repeated automatically.
+- The same device and request never create two sessions. Revoking the create grant (`revoke_create`) does not delete existing sessions or their send grants; send grants are per session (`{session_id, can_send}`).
+- A WebSocket send succeeding is **not** acceptance. Android keeps the composer draft and a persistent request id until the host ACKs `{type:'message.send', request_id:<phone id>, turn_id, status:'accepted'}`.
+- On an unknown message outcome (disconnect, killed process, no matching ack) Android only sends `request.status` with `{session_id, payload:{request_id}}` and reads `type=request.status, payload {request_id, status:'accepted'|'unknown'|'rejected'}`. It never resends automatically. Drafts and request ids are persisted so they survive process death.
+- Disconnecting keeps the last sessions, per-chat histories, drafts, selection and any pending create request. After reconnect the phone reconciles with read-only lookups instead of replaying creates, sends, approvals or other actions.
+- Approval notifications are not raised for a restricted host, and a late notification action is ignored rather than executed against it.
+
+### LAN restricted chat acceptance
+
+| Area | Expected |
+|---|---|
+| Default state | Restricted snapshot is read-only; no approvals, attachments, config, queue or send until granted. |
+| Create visibility | “New chat” is hidden unless connected with `can_create:true`; it is not the normal workspace picker. |
+| Create payload | Envelope has a UUID id, `type:"session.create"`, no `session_id`, empty `payload`; no workspace path or config. |
+| Create ACK | Opens only the new session from a matching `request_id`; the session is read-only by default. |
+| Lost ACK | Only `request.status` with the original id and `operation:"session.create"`; `unknown` keeps pending state; no repeated create. |
+| Isolation | Request id is stored per host; switching hosts or reconnecting never reuses it or applies another host's grants. |
+| Selection | Only granted sessions are listed; switching waits for the host snapshot; each chat keeps independent history and draft. |
+| Message send | Still requires the selected chat's `can_send`; text is verbatim; unconfirmed drafts and ids survive disconnect. |
+| Disconnect | Sessions, histories, drafts and pending create stay visible; reconnect performs read-only reconciliation. |
+| Boundary | No background approval execution, no gateway enabled by default, no TLS/device permission relaxation, no arbitrary shell. |
+
+Verification for this version: run `./gradlew :app:testDebugUnitTest :app:assembleDebugAndroidTest` on the JVM. The Compose instrumentation tests are compiled only; this pass did not run them on a real device or emulator, and no real Daemon, model, account, or Android device was connected.
+
 
 ## Summary
 

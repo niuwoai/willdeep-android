@@ -13,6 +13,7 @@ import com.willdeep.android.MobileAttentionActions
 import com.willdeep.android.MobileAttentionDecision
 import com.willdeep.android.MobileAttentionNotifier
 import com.willdeep.android.R
+import com.willdeep.android.mobile.CertificateTrustAnchor
 import com.willdeep.android.mobile.DeviceTokenStore
 import com.willdeep.android.mobile.GatewayCapabilities
 import com.willdeep.android.mobile.GatewayCapabilityOption
@@ -20,6 +21,7 @@ import com.willdeep.android.mobile.GatewayEnvelope
 import com.willdeep.android.mobile.GatewayEvent
 import com.willdeep.android.mobile.GatewayFile
 import com.willdeep.android.mobile.GatewayHealth
+import com.willdeep.android.mobile.GatewayHttpException
 import com.willdeep.android.mobile.GatewayJob
 import com.willdeep.android.mobile.GatewayMessage
 import com.willdeep.android.mobile.GatewayQueuedMessage
@@ -33,14 +35,27 @@ import com.willdeep.android.mobile.MobileGatewayClient
 import com.willdeep.android.mobile.PatchDiff
 import com.willdeep.android.mobile.PatchProposal
 import com.willdeep.android.mobile.PairingPayload
+import com.willdeep.android.mobile.PendingMessageSend
 import com.willdeep.android.mobile.PendingToolApproval
+import com.willdeep.android.mobile.PublicRelayRoute
+import com.willdeep.android.mobile.PublicRelayPairing
+import com.willdeep.android.mobile.PublicRelayTunnel
 import com.willdeep.android.mobile.ReconnectPolicy
+import com.willdeep.android.mobile.withPublicRelayTunnel
 import com.willdeep.android.mobile.reportedComputerPlatform
+import com.willdeep.android.mobile.LAN_CREATE_OPERATION
+import com.willdeep.android.mobile.restrictedLanCreateEnvelope
+import com.willdeep.android.mobile.restrictedLanCreateStatusEnvelope
+import com.willdeep.android.mobile.restrictedLanSendEnvelope
+import com.willdeep.android.mobile.restrictedLanStatusEnvelope
 import com.willdeep.android.mobile.StoredGatewayCredential
 import com.willdeep.android.push.MobilePushManager
 import com.willdeep.android.push.MobilePushTokenStore
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -48,8 +63,12 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.IOException
+import java.net.HttpURLConnection
+import java.util.UUID
 
 private const val LAST_RESPONSE_PERSIST_INTERVAL_MILLIS = 60_000L
+private const val LAN_CREATE_REPLY_TIMEOUT_MILLIS = 5_000L
 
 enum class ConnectionStatus {
     Idle,
@@ -70,6 +89,7 @@ data class RemoteMacSummary(
     val originalName: String = name,
     val alias: String = "",
     val computerPlatform: String = "",
+    val isMuseTerm: Boolean = false,
 )
 
 data class GatewayLogLine(
@@ -162,6 +182,20 @@ data class MobileGatewayUiState(
     val capabilitiesLoaded: Boolean = false,
     val modelsStatus: String? = null,
     val isReadOnlyWorkspace: Boolean = false,
+    val isRestrictedLan: Boolean = false,
+    val isPublicRelay: Boolean = false,
+    val isPairingPublicRelay: Boolean = false,
+    val museTermControl: MuseTermControlState = MuseTermControlState(),
+    val canSend: Boolean = false,
+    val canCreate: Boolean = false,
+    val lanActiveSessionId: String? = null,
+    val lanSelectionCommandId: String? = null,
+    val lanHistories: Map<String, List<GatewayMessage>> = emptyMap(),
+    val lanDrafts: Map<String, String> = emptyMap(),
+    val pendingSend: PendingMessageSend? = null,
+    val pendingLanCreateId: String? = null,
+    val confirmedLanCreateSessionId: String? = null,
+    val lanCreateNotice: LanCreateNotice? = null,
     val pendingSessionSelectionId: String? = null,
     val pendingSessionCreateId: String? = null,
     val createdSessionId: String? = null,
@@ -192,9 +226,14 @@ private data class ReachableGateway(
 
 class MobileGatewayViewModel(application: Application) : AndroidViewModel(application) {
     private val tokenStore = DeviceTokenStore(application)
-    private val client = MobileGatewayClient()
+    private var client: MobileGatewayClient = MobileGatewayClient.default()
+    private var clientKey: String? = null
     private val attentionNotifier = MobileAttentionNotifier(application)
     private var socketJob: Job? = null
+    private var pairingJob: Job? = null
+    private var healthJob: Job? = null
+    private var lanCreateReplyJob: Job? = null
+    private var lanSnapshotReceived = false
     private var reconnectRequested = false
     private var heartbeatJob: Job? = null
     private var lastDesktopEventAtMillis: Long = 0L
@@ -211,21 +250,8 @@ class MobileGatewayViewModel(application: Application) : AndroidViewModel(applic
     val state: StateFlow<MobileGatewayUiState> = _state.asStateFlow()
 
     init {
-        val credentials = tokenStore.loadAll()
         tokenStore.load()?.let { credential ->
-            _state.update {
-                it.copy(
-                    baseUrl = credential.baseUrl,
-                    fallbackBaseUrls = credential.fallbackBaseUrls,
-                    desktopName = credential.displayName,
-                    protocolVersion = credential.protocolVersion,
-                    isPaired = true,
-                    pairedMacs = credentials.toRemoteMacSummaries(credential.id),
-                    selectedMacId = credential.id,
-                    lastDesktopResponseAtEpochMillis = credential.lastDesktopResponseAtEpochMillis,
-                    status = ConnectionStatus.Disconnected,
-                )
-            }
+            applySelectedCredential(credential)
             resumeConnectionIfAppropriate()
         }
     }
@@ -259,7 +285,11 @@ class MobileGatewayViewModel(application: Application) : AndroidViewModel(applic
     }
 
     fun updateMessage(value: String) {
-        _state.update { it.copy(messageText = value) }
+        _state.update { current ->
+            if (!current.isRestrictedLan) return@update current.copy(messageText = value)
+            val sessionId = current.selectedSessionId ?: return@update current
+            current.updateLanDraft(sessionId, value)
+        }
     }
 
     fun importSharedMessage(value: String) {
@@ -271,9 +301,13 @@ class MobileGatewayViewModel(application: Application) : AndroidViewModel(applic
             } else {
                 it.messageText.trimEnd() + "\n\n" + text
             }
-            it.copy(
-                messageText = nextMessage,
-                logLines = it.logLines.append(
+            val updated = if (it.isRestrictedLan && it.selectedSessionId != null) {
+                it.updateLanDraft(it.selectedSessionId, nextMessage)
+            } else {
+                it.copy(messageText = nextMessage)
+            }
+            updated.copy(
+                logLines = updated.logLines.append(
                     GatewayLogLine(
                         "ack",
                         getApplication<Application>().getString(R.string.shared_message_loaded_log),
@@ -304,6 +338,12 @@ class MobileGatewayViewModel(application: Application) : AndroidViewModel(applic
     }
 
     fun handleAttentionAction(request: MobileAttentionActionRequest) {
+        // A LAN-restricted host never grants approvals or patches. Never queue a notification
+        // decision for it, so a stale notification cannot execute an action against that host.
+        if (state.value.isRestrictedLan) {
+            if (request.isDecision()) cancelAttentionNotification(request)
+            return
+        }
         request.sessionId?.let { sessionId ->
             requestedAttentionSessionId = sessionId
             _state.update { it.clearCapabilities().copy(selectedSessionId = sessionId) }
@@ -328,82 +368,183 @@ class MobileGatewayViewModel(application: Application) : AndroidViewModel(applic
 
     fun pair() {
         val current = state.value
-        viewModelScope.launch {
+        pairingJob?.cancel()
+        val isPublicCode = current.pairingPayloadText.trim().startsWith(PublicRelayPairing.PREFIX)
+        _state.update {
+            it.copy(status = ConnectionStatus.Pairing, errorMessage = null, isPairingPublicRelay = isPublicCode)
+        }
+        pairingJob = viewModelScope.launch {
             runCatching {
-                _state.update { it.copy(status = ConnectionStatus.Pairing, errorMessage = null) }
                 val payload = parsePairingPayload(current.pairingPayloadText)
                 ensurePairingPayloadUsable(payload)
-                val credential = if (payload.hasRelay()) {
-                    StoredGatewayCredential(
-                        baseUrl = payload.relayBaseUrl.orEmpty(),
-                        fallbackBaseUrls = emptyList(),
-                        deviceToken = payload.relayToken.orEmpty(),
-                        desktopName = payload.desktopName,
-                        computerPlatform = reportedComputerPlatform(payload.desktopName),
-                        protocolVersion = payload.protocolVersion,
-                        relayRoom = payload.relayRoom,
-                    )
-                } else {
-                    val reachable = checkFirstReachableHealth(payload.baseUrl, payload.fallbackBaseUrls)
-                    val health = reachable.health
-                    updateGatewayHealth(payload, health)
-                    ensureCompatibleGateway(health)
-                    val claim = client.claimPairing(payload.copy(baseUrl = reachable.baseUrl), current.deviceName)
-                    StoredGatewayCredential(
-                        baseUrl = payload.baseUrl,
-                        fallbackBaseUrls = payload.fallbackBaseUrls,
-                        deviceToken = claim.deviceToken,
-                        desktopName = payload.desktopName,
-                        computerPlatform = reportedComputerPlatform(payload.desktopName),
-                        protocolVersion = claim.protocolVersion,
-                    )
+                val route = payload.publicRelay
+                val credential = when {
+                    route != null -> withPublicGateway(route) { tunnel ->
+                        pairRestrictedLan(resolveCompactCertificate(payload, tunnel), current.deviceName, tunnel)
+                    }
+                    payload.hasRelay() -> {
+                        StoredGatewayCredential(
+                            baseUrl = payload.relayBaseUrl.orEmpty(),
+                            fallbackBaseUrls = emptyList(),
+                            deviceToken = payload.relayToken.orEmpty(),
+                            desktopName = payload.desktopName,
+                            computerPlatform = reportedComputerPlatform(payload.desktopName),
+                            protocolVersion = payload.protocolVersion,
+                            relayRoom = payload.relayRoom,
+                        )
+                    }
+                    payload.isLanPinned() -> pairRestrictedLan(resolveCompactCertificate(payload), current.deviceName)
+                    else -> {
+                        // Plain secured (HTTPS) LAN without a scanned certificate anchor.
+                        val reachable = checkFirstReachableHealth(payload.baseUrl, payload.fallbackBaseUrls)
+                        val health = reachable.health
+                        updateGatewayHealth(payload, health)
+                        ensureCompatibleGateway(health)
+                        val claim = MobileGatewayClient.default()
+                            .claimPairing(payload.copy(baseUrl = reachable.baseUrl), current.deviceName)
+                        StoredGatewayCredential(
+                            baseUrl = payload.baseUrl,
+                            fallbackBaseUrls = payload.fallbackBaseUrls,
+                            deviceToken = claim.deviceToken,
+                            desktopName = payload.desktopName,
+                            computerPlatform = reportedComputerPlatform(payload.desktopName),
+                            protocolVersion = claim.protocolVersion,
+                        )
+                    }
                 }
+                currentCoroutineContext().ensureActive()
                 tokenStore.save(credential)
                 tokenStore.load() ?: credential
             }.onSuccess { credential ->
-                val credentials = tokenStore.loadAll()
-                _state.update {
-                    it.copy(
-                        baseUrl = credential.baseUrl,
-                        fallbackBaseUrls = credential.fallbackBaseUrls,
-                        desktopName = credential.displayName,
-                        protocolVersion = credential.protocolVersion,
-                        isPaired = true,
-                        pairedMacs = credentials.toRemoteMacSummaries(credential.id),
-                        selectedMacId = credential.id,
-                        lastDesktopResponseAtEpochMillis = credential.lastDesktopResponseAtEpochMillis,
-                        desktopResponseAgeMillis = 0L,
-                        status = ConnectionStatus.Disconnected,
-                        pairingPayloadText = "",
-                    )
-                }
+                healthJob?.cancel()
+                socketJob?.cancel()
+                client.disconnect()
+                applySelectedCredential(credential, openControlAfterPairing = true)
+                _state.update { it.copy(pairingPayloadText = "") }
                 connect()
             }.onFailure { error ->
+                if (error is CancellationException) throw error
+                currentCoroutineContext().ensureActive()
                 _state.update {
                     it.copy(
                         status = ConnectionStatus.Error,
-                        errorMessage = error.message,
+                        isPairingPublicRelay = false,
+                        errorMessage = if (error is IOException && isPublicCode) {
+                            getApplication<Application>().getString(R.string.error_public_relay_unavailable)
+                        } else {
+                            error.message
+                        },
                     )
                 }
             }
         }
     }
 
+    private suspend fun pairRestrictedLan(
+        payload: PairingPayload,
+        deviceName: String,
+        tunnel: PublicRelayTunnel? = null,
+    ): StoredGatewayCredential {
+        val certificate = payload.certificateDer
+        if (certificate.isNullOrBlank()) {
+            throw IllegalStateException(
+                getApplication<Application>().getString(R.string.error_lan_certificate_missing)
+            )
+        }
+        if (payload.fallbackBaseUrls.isNotEmpty() || payload.hasRelay()) {
+            throw IllegalStateException(
+                getApplication<Application>().getString(R.string.error_lan_relay_forbidden)
+            )
+        }
+        val lanClient = if (tunnel == null) MobileGatewayClient.pinnedTo(certificate)
+        else MobileGatewayClient.through(tunnel, certificate)
+        val gatewayUrl = tunnel?.baseUrl ?: payload.baseUrl
+        val health = lanClient.checkHealth(gatewayUrl)
+        updateGatewayHealth(healthTarget(payload, tunnel), health)
+        ensureCompatibleGateway(health, isLanPairing = true)
+        val claim = try {
+            lanClient.claimPairing(payload.copy(baseUrl = gatewayUrl), deviceName)
+        } catch (error: GatewayHttpException) {
+            if (error.statusCode == HttpURLConnection.HTTP_UNAUTHORIZED) throw invalidatedLanPairing()
+            throw error
+        }
+        return StoredGatewayCredential(
+            baseUrl = payload.baseUrl,
+            fallbackBaseUrls = emptyList(),
+            deviceToken = claim.deviceToken,
+            desktopName = payload.desktopName,
+            computerPlatform = reportedComputerPlatform(payload.desktopName),
+            protocolVersion = claim.protocolVersion,
+            certificateDer = certificate,
+            publicRelay = payload.publicRelay,
+        )
+    }
+
+    private suspend fun probePairingHealth(payload: PairingPayload, tunnel: PublicRelayTunnel? = null): GatewayHealth {
+        val certificate = payload.certificateDer
+        return when {
+            tunnel != null && certificate != null -> MobileGatewayClient.through(tunnel, certificate).checkHealth(tunnel.baseUrl)
+            certificate != null -> MobileGatewayClient.pinnedTo(certificate).checkHealth(payload.baseUrl)
+            else -> checkFirstReachableHealth(payload.baseUrl, payload.fallbackBaseUrls).health
+        }
+    }
+
+    private fun healthTarget(payload: PairingPayload, tunnel: PublicRelayTunnel? = null) = GatewayHealthTarget(
+        baseUrl = tunnel?.baseUrl ?: payload.baseUrl,
+        fallbackBaseUrls = payload.fallbackBaseUrls,
+        desktopName = payload.desktopName,
+        protocolVersion = payload.protocolVersion,
+        requiresPairingAllowed = true,
+    )
+
     fun checkGatewayHealth() {
-        viewModelScope.launch {
+        healthJob?.cancel()
+        healthJob = viewModelScope.launch {
             runCatching {
                 _state.update { it.copy(isCheckingGateway = true, errorMessage = null) }
                 val startedAtMillis = SystemClock.elapsedRealtime()
-                state.value.pairingPayloadText
+                val current = state.value
+                val typedPayload = current.pairingPayloadText
                     .takeIf { it.isNotBlank() }
-                    ?.let { ensurePairingPayloadUsable(parsePairingPayload(it)) }
-                val target = resolveGatewayHealthTarget(state.value)
-                    ?: throw IllegalStateException(
-                        getApplication<Application>().getString(R.string.error_gateway_health_target_missing)
-                )
-                val health = checkFirstReachableHealth(target.baseUrl, target.fallbackBaseUrls).health
+                    ?.let(::parsePairingPayload)
+                    ?.also(::ensurePairingPayloadUsable)
+                val (health, target) = when {
+                    typedPayload == null -> {
+                        val saved = tokenStore.load()
+                        if (saved?.publicRelay != null) {
+                            withPublicGateway(saved.publicRelay) { tunnel ->
+                                val certificate = saved.certificateDer.orEmpty()
+                                MobileGatewayClient.through(tunnel, certificate).checkHealth(tunnel.baseUrl) to
+                                    GatewayHealthTarget(
+                                        baseUrl = tunnel.baseUrl,
+                                        desktopName = saved.displayName,
+                                        protocolVersion = saved.protocolVersion,
+                                        requiresPairingAllowed = false,
+                                    )
+                            }
+                        } else {
+                            val target = resolveGatewayHealthTarget(current)
+                                ?: throw IllegalStateException(
+                                    getApplication<Application>().getString(R.string.error_gateway_health_target_missing)
+                                )
+                            checkFirstReachableHealth(target.baseUrl, target.fallbackBaseUrls, savedHealthClient()).health to target
+                        }
+                    }
+                    typedPayload.publicRelay != null -> withPublicGateway(typedPayload.publicRelay) { tunnel ->
+                        val resolved = resolveCompactCertificate(typedPayload, tunnel)
+                        probePairingHealth(resolved, tunnel) to healthTarget(resolved, tunnel)
+                    }
+                    else -> {
+                        val resolved = resolveCompactCertificate(typedPayload)
+                        probePairingHealth(resolved) to healthTarget(resolved)
+                    }
+                }
                 updateGatewayHealth(target, health)
-                ensureCompatibleGateway(health, requiresPairingAllowed = target.requiresPairingAllowed)
+                ensureCompatibleGateway(
+                    health,
+                    requiresPairingAllowed = target.requiresPairingAllowed,
+                    isLanPairing = typedPayload?.isLanPinned() == true,
+                )
                 health to (SystemClock.elapsedRealtime() - startedAtMillis)
             }.onSuccess { (health, latencyMillis) ->
                 _state.update {
@@ -422,11 +563,17 @@ class MobileGatewayViewModel(application: Application) : AndroidViewModel(applic
                     )
                 }
             }.onFailure { error ->
+                if (error is CancellationException) throw error
+                val isPublicCode = state.value.pairingPayloadText.trim().startsWith(PublicRelayPairing.PREFIX)
                 _state.update {
                     it.copy(
                         isCheckingGateway = false,
                         status = ConnectionStatus.Error,
-                        errorMessage = error.message,
+                        errorMessage = if (error is IOException && isPublicCode) {
+                            getApplication<Application>().getString(R.string.error_public_relay_unavailable)
+                        } else {
+                            error.message
+                        },
                     )
                 }
             }
@@ -441,6 +588,7 @@ class MobileGatewayViewModel(application: Application) : AndroidViewModel(applic
         socketJob?.cancel()
         lastDesktopEventAtMillis = 0L
         transportConnectedAtMillis = 0L
+        resetLanConnectionState()
         _state.update {
             it.copy(
                 status = ConnectionStatus.Connecting,
@@ -452,6 +600,9 @@ class MobileGatewayViewModel(application: Application) : AndroidViewModel(applic
                 isPaired = true,
                 pairedMacs = tokenStore.loadAll().toRemoteMacSummaries(credential.id),
                 selectedMacId = credential.id,
+                isRestrictedLan = credential.isRestrictedLan,
+                isPublicRelay = credential.publicRelay != null,
+                isPairingPublicRelay = false,
                 isTransportConnected = false,
                 lastDesktopResponseAtEpochMillis = credential.lastDesktopResponseAtEpochMillis,
                 desktopResponseAgeMillis = 0L,
@@ -470,7 +621,8 @@ class MobileGatewayViewModel(application: Application) : AndroidViewModel(applic
             val credential = tokenStore.load() ?: return
             var terminalRequiresRePair = false
             var terminalMessage: String? = null
-            val endpoints = credential.connectionBaseUrls()
+            val route = credential.publicRelay
+            val endpoints = if (route != null) listOf("") else credential.connectionBaseUrls()
             if (endpoints.isEmpty()) {
                 reconnectRequested = false
                 _state.update { it.copy(
@@ -487,6 +639,9 @@ class MobileGatewayViewModel(application: Application) : AndroidViewModel(applic
                         status = if (attempt == 0) ConnectionStatus.Connecting else ConnectionStatus.Reconnecting,
                         errorMessage = null,
                         baseUrl = endpoint,
+                        isRestrictedLan = credential.isRestrictedLan,
+                        isPublicRelay = credential.publicRelay != null,
+                        canSend = false,
                         fallbackBaseUrls = credential.fallbackBaseUrls,
                         desktopName = credential.displayName,
                         protocolVersion = credential.protocolVersion,
@@ -497,24 +652,51 @@ class MobileGatewayViewModel(application: Application) : AndroidViewModel(applic
                         reconnectDelayMillis = if (attempt == 0) 0 else ReconnectPolicy.delayMillisForAttempt(attempt),
                     )
                 }
-
-                client.connect(endpoint, credential.deviceToken, credential.relayRoom).collect { event ->
-                    when (event) {
-                        GatewayEvent.Connected -> {
-                            attempt = 0
-                            handleGatewayEvent(event)
+                val collectEvents: suspend (MobileGatewayClient, String) -> Unit = { socketClient, url ->
+                    socketClient.connect(url, credential.deviceToken, credential.relayRoom).collect { event ->
+                        currentCoroutineContext().ensureActive()
+                        if (!state.value.isCurrentGatewayHost(credential.id) || client !== socketClient) return@collect
+                        when (event) {
+                            GatewayEvent.Connected -> {
+                                attempt = 0
+                                handleGatewayEvent(event)
+                            }
+                            is GatewayEvent.ConnectionFailed -> {
+                                terminalMessage = if (route != null && event.message.isBlank()) {
+                                    getApplication<Application>().getString(R.string.error_public_relay_unavailable)
+                                } else {
+                                    event.message
+                                }
+                                terminalRequiresRePair =
+                                    ReconnectPolicy.isAuthenticationRejected(event.httpCode, event.message)
+                                handleGatewayEvent(event)
+                            }
+                            is GatewayEvent.ConnectionClosed -> {
+                                terminalMessage = event.reason
+                                handleGatewayEvent(event)
+                            }
+                            else -> handleGatewayEvent(event)
                         }
-                        is GatewayEvent.ConnectionFailed -> {
-                            terminalMessage = event.message
-                            terminalRequiresRePair = ReconnectPolicy.isAuthenticationRejected(event.httpCode, event.message)
-                            handleGatewayEvent(event)
-                        }
-                        is GatewayEvent.ConnectionClosed -> {
-                            terminalMessage = event.reason
-                            handleGatewayEvent(event)
-                        }
-                        else -> handleGatewayEvent(event)
                     }
+                }
+                if (route != null) {
+                    val certificate = credential.certificateDer?.takeIf { it.isNotBlank() } ?: return
+                    withPublicGateway(route) { tunnel ->
+                        val socketClient = MobileGatewayClient.through(tunnel, certificate)
+                        client = socketClient
+                        clientKey = null
+                        try {
+                            collectEvents(socketClient, tunnel.baseUrl)
+                        } finally {
+                            if (client === socketClient) {
+                                client = MobileGatewayClient.default()
+                                clientKey = null
+                            }
+                        }
+                    }
+                } else {
+                    val socketClient = clientForCertificate(credential.certificateDer)
+                    collectEvents(socketClient, endpoint)
                 }
 
                 if (terminalRequiresRePair || !reconnectRequested) {
@@ -567,6 +749,7 @@ class MobileGatewayViewModel(application: Application) : AndroidViewModel(applic
         socketJob?.cancel()
         socketJob = null
         client.disconnect()
+        resetLanConnectionState()
         _state.update {
             it.copy(
                 status = ConnectionStatus.Disconnected,
@@ -579,12 +762,17 @@ class MobileGatewayViewModel(application: Application) : AndroidViewModel(applic
 
     fun forgetToken() {
         val selectedId = state.value.selectedMacId
+        pairingJob?.cancel()
+        healthJob?.cancel()
         manuallyDisconnected = true
         reconnectRequested = false
         stopHeartbeatMonitor()
         socketJob?.cancel()
         socketJob = null
         client.disconnect()
+        resetLanConnectionState()
+        // A revoked pairing removes only this host; its pending draft must not linger after the host is gone.
+        selectedId?.let { tokenStore.clearPendingSend(it) }
         val nextCredential = selectedId?.let(tokenStore::remove)
         if (nextCredential == null) {
             _state.update {
@@ -615,6 +803,8 @@ class MobileGatewayViewModel(application: Application) : AndroidViewModel(applic
     fun selectRemoteMac(credentialId: String) {
         if (credentialId == state.value.selectedMacId) return
         val credential = tokenStore.select(credentialId) ?: return
+        pairingJob?.cancel()
+        healthJob?.cancel()
         persistSelectedMacLastResponse()
         reconnectRequested = false
         stopHeartbeatMonitor()
@@ -642,6 +832,7 @@ class MobileGatewayViewModel(application: Application) : AndroidViewModel(applic
     }
 
     fun openWorkspacePicker() {
+        if (state.value.isRestrictedLan) return
         if (state.value.status != ConnectionStatus.Connected) {
             connect()
         }
@@ -680,6 +871,8 @@ class MobileGatewayViewModel(application: Application) : AndroidViewModel(applic
     }
 
     fun requestCapabilities() {
+        // A LAN-restricted host grants no configuration; never probe capabilities for it.
+        if (state.value.isRestrictedLan) return
         send(GatewayEnvelope(type = "capabilities.get", sessionId = state.value.selectedSessionId))
     }
 
@@ -801,21 +994,26 @@ class MobileGatewayViewModel(application: Application) : AndroidViewModel(applic
         lastPersistedDesktopResponseAtEpochMillis = responseAt
     }
 
-    private fun applySelectedCredential(credential: StoredGatewayCredential) {
+    private fun applySelectedCredential(credential: StoredGatewayCredential, openControlAfterPairing: Boolean = false) {
+        resetLanConnectionState()
+        pendingAttentionActions.forEach(::cancelAttentionNotification)
+        pendingAttentionActions = emptyList()
+        requestedAttentionSessionId = null
         val credentials = tokenStore.loadAll()
         lastDesktopEventAtMillis = 0L
         transportConnectedAtMillis = 0L
         lastPersistedDesktopResponseAtEpochMillis = credential.lastDesktopResponseAtEpochMillis
+        val restoredPending = if (credential.isRestrictedLan) tokenStore.loadPendingSend(credential.id) else null
         _state.update { current ->
-            current.clearCapabilities().copy(
+            current.withSelectedGatewayHost(credential.id, openControlAfterPairing).clearCapabilities().copy(
                 baseUrl = credential.baseUrl,
                 fallbackBaseUrls = credential.fallbackBaseUrls,
                 desktopName = credential.displayName,
                 protocolVersion = credential.protocolVersion,
                 isPaired = true,
                 pairedMacs = credentials.toRemoteMacSummaries(credential.id),
-                selectedMacId = credential.id,
                 isTransportConnected = false,
+                isCheckingGateway = false,
                 lastDesktopResponseAtEpochMillis = credential.lastDesktopResponseAtEpochMillis,
                 desktopResponseAgeMillis = 0L,
                 status = ConnectionStatus.Disconnected,
@@ -838,11 +1036,28 @@ class MobileGatewayViewModel(application: Application) : AndroidViewModel(applic
                 worktree = null,
                 commandStatuses = emptyList(),
                 attachments = emptyList(),
+                isRestrictedLan = credential.isRestrictedLan,
+                isPublicRelay = credential.publicRelay != null,
+                canSend = false,
+                canCreate = false,
+                lanActiveSessionId = null,
+                lanSelectionCommandId = null,
+                lanHistories = emptyMap(),
+                lanDrafts = restoredPending?.sessionId?.let { mapOf(it to restoredPending.text) }.orEmpty(),
+                pendingSend = restoredPending,
+                pendingLanCreateId = tokenStore.loadPendingCreate(credential.id).takeIf { credential.isRestrictedLan },
+                confirmedLanCreateSessionId = null,
+                lanCreateNotice = null,
+                messageText = "",
+                workspacePickerVisible = false,
+                workspacePickerError = null,
+                isLoadingWorkspaces = false,
             )
         }
     }
 
     fun createSession(workspacePath: String): Boolean {
+        if (state.value.isRestrictedLan) return false
         if (state.value.pendingSessionCreateId != null) return false
         val path = workspacePath.trim()
         if (path.isEmpty()) {
@@ -874,13 +1089,154 @@ class MobileGatewayViewModel(application: Application) : AndroidViewModel(applic
         return true
     }
 
-    fun selectSession(sessionId: String) {
+    fun selectSession(sessionId: String): Boolean {
+        if (state.value.isRestrictedLan) return selectLanSession(sessionId)
         _state.update { it.clearCapabilities().copy(selectedSessionId = sessionId, pendingSessionSelectionId = sessionId, preferredWorkspacePath = "") }
         send(GatewayEnvelope(type = "session.select", sessionId = sessionId))
         requestCapabilities()
+        return true
+    }
+
+    private fun selectLanSession(sessionId: String): Boolean {
+        val current = state.value
+        if (current.sessions.none { it.id == sessionId }) return false
+        val online = lanSnapshotReceived && current.status == ConnectionStatus.Connected
+        if (!online || (current.lanActiveSessionId == sessionId && current.lanSelectionCommandId == null)) {
+            _state.update { it.showLanSession(sessionId) }
+            return true
+        }
+        if (current.pendingSessionSelectionId == sessionId) return true
+        val envelope = GatewayEnvelope(type = "session.select", sessionId = sessionId)
+        if (!client.sendCommand(envelope)) return false
+        _state.update { it.showLanSession(sessionId, envelope.id) }
+        return true
+    }
+
+    fun createLanSession() {
+        val current = state.value
+        val hostId = current.selectedMacId ?: return
+        if (!current.isRestrictedLan || !current.canCreate || !lanSnapshotReceived ||
+            current.status != ConnectionStatus.Connected || current.pendingLanCreateId != null
+        ) return
+
+        val requestId = UUID.randomUUID().toString()
+        if (!tokenStore.savePendingCreate(hostId, requestId)) {
+            _state.update { it.copy(lanCreateNotice = LanCreateNotice.StorageFailed) }
+            return
+        }
+        _state.update {
+            it.copy(pendingLanCreateId = requestId, lanCreateNotice = LanCreateNotice.Waiting, createdSessionId = null)
+        }
+        client.sendCommand(restrictedLanCreateEnvelope(requestId))
+        lanCreateReplyJob = viewModelScope.launch {
+            delay(LAN_CREATE_REPLY_TIMEOUT_MILLIS)
+            checkLanCreation()
+        }
+    }
+
+    fun checkLanCreation() {
+        val current = state.value
+        val requestId = current.pendingLanCreateId ?: return
+        if (!current.isRestrictedLan || !lanSnapshotReceived || current.status != ConnectionStatus.Connected) return
+        lanCreateReplyJob?.cancel()
+        _state.update { it.copy(lanCreateNotice = LanCreateNotice.Waiting) }
+        if (!client.sendCommand(restrictedLanCreateStatusEnvelope(requestId))) {
+            showUnknownLanCreation()
+            return
+        }
+        lanCreateReplyJob = viewModelScope.launch {
+            delay(LAN_CREATE_REPLY_TIMEOUT_MILLIS)
+            showUnknownLanCreation()
+        }
+    }
+
+    private fun showUnknownLanCreation() {
+        lanCreateReplyJob?.cancel()
+        _state.update { it.copy(lanCreateNotice = LanCreateNotice.Unknown) }
+    }
+
+    private fun acceptLanCreation(requestId: String, sessionId: String) {
+        if (state.value.pendingLanCreateId != requestId) return
+        lanCreateReplyJob?.cancel()
+        _state.update {
+            it.acceptLanCreation(requestId, sessionId).copy(lanCreateNotice = LanCreateNotice.Accepted)
+        }
+        advanceLanCreation(afterSnapshot = false)
+    }
+
+    private fun advanceLanCreation(afterSnapshot: Boolean) {
+        val current = state.value
+        val sessionId = current.confirmedLanCreateSessionId ?: return
+        val requestId = current.pendingLanCreateId ?: return
+        if (current.canOpenCreatedLanSession()) {
+            finishLanCreation(createdSessionId = sessionId)
+        } else if (current.sessions.any { it.id == sessionId }) {
+            lanCreateReplyJob?.cancel()
+            selectLanSession(sessionId)
+        } else if (lanCreateReplyJob?.isActive != true) {
+            // The host confirmed the new chat but has not shared it yet. Keep the request scoped to
+            // this host until the share arrives; a stale snapshot must not be taken as a rejection.
+            scheduleLanShareTimeout(requestId, sessionId)
+            if (!afterSnapshot) client.sendCommand(GatewayEnvelope(type = "session.list"))
+        }
+    }
+
+    private fun scheduleLanShareTimeout(requestId: String, sessionId: String) {
+        lanCreateReplyJob = viewModelScope.launch {
+            delay(LAN_CREATE_REPLY_TIMEOUT_MILLIS)
+            val current = state.value
+            if (current.pendingLanCreateId == requestId &&
+                current.confirmedLanCreateSessionId == sessionId &&
+                current.sessions.none { it.id == sessionId }
+            ) {
+                finishLanCreation(notice = LanCreateNotice.Unavailable)
+            }
+        }
+    }
+
+    private fun finishLanCreation(notice: LanCreateNotice? = null, createdSessionId: String? = null) {
+        lanCreateReplyJob?.cancel()
+        state.value.selectedMacId?.let(tokenStore::clearPendingCreate)
+        _state.update {
+            it.copy(
+                pendingLanCreateId = null,
+                confirmedLanCreateSessionId = null,
+                lanCreateNotice = notice,
+                createdSessionId = createdSessionId,
+            )
+        }
+    }
+
+    fun consumeLanCreatedSession(sessionId: String) {
+        _state.update {
+            if (it.isRestrictedLan && it.createdSessionId == sessionId) it.copy(createdSessionId = null) else it
+        }
+    }
+
+    internal fun consumeInitialControlSession(hostId: String, sessionId: String): Boolean {
+        val current = state.value
+        val consumed = current.consumeInitialControlSession(hostId, sessionId)
+        return consumed !== current && _state.compareAndSet(current, consumed) &&
+            current.status == ConnectionStatus.Connected && current.selectedSessionId == sessionId
+    }
+
+    private fun resetLanConnectionState() {
+        lanSnapshotReceived = false
+        lanCreateReplyJob?.cancel()
+        _state.update {
+            if (it.isRestrictedLan) it.copy(
+                canSend = false,
+                canCreate = false,
+                museTermControl = it.museTermControl.copy(initialSessionId = null),
+                lanActiveSessionId = null,
+                lanSelectionCommandId = null,
+                pendingSessionSelectionId = null,
+            ) else it
+        }
     }
 
     fun addAttachment(uri: Uri) {
+        if (state.value.isRestrictedLan) return
         val resolver = getApplication<Application>().contentResolver
         val mime = runCatching { resolver.getType(uri) }.getOrNull()
         val size = runCatching {
@@ -965,12 +1321,17 @@ class MobileGatewayViewModel(application: Application) : AndroidViewModel(applic
 
 private fun configureSession(payload: JSONObject) {
     val current = state.value
+    if (current.isRestrictedLan) return
     if (!current.supportsConfiguration || current.selectedSessionId == null) return
     send(GatewayEnvelope(type = "session.configure", sessionId = current.selectedSessionId, payload = payload))
 }
 
     fun sendMessage() {
         val current = state.value
+        if (current.isRestrictedLan) {
+            sendRestrictedLanMessage(current)
+            return
+        }
         val text = current.messageText.trim()
         val attachments = current.attachments
         if (text.isEmpty() && attachments.isEmpty()) return
@@ -1042,7 +1403,92 @@ private fun configureSession(payload: JSONObject) {
         }
     }
 
-    fun queueCurrentMessage() {
+    /**
+ * Send a message to a LAN-restricted host. That host accepts only `message.send` with a text
+ * payload carrying the original message verbatim (no trim). Sending through the WebSocket is
+ * not acceptance: the composer text and a persistent request id are kept until the host ACKs
+ * the matching request id, or a later request.status lookup resolves it. Nothing is auto-resent.
+ */
+private fun sendRestrictedLanMessage(current: MobileGatewayUiState) {
+    if (!lanSnapshotReceived || current.status != ConnectionStatus.Connected || !current.canSend) return
+    // Do not send a second copy while an earlier request is still unconfirmed; the host may have
+    // accepted it even though the phone missed the ACK.
+    if (current.pendingSend != null) return
+    val text = current.messageText
+    if (text.isBlank()) return
+    val sessionId = current.lanActiveSessionId ?: return
+    if (sessionId != current.selectedSessionId) return
+    val requestId = UUID.randomUUID().toString()
+    val envelope = restrictedLanSendEnvelope(
+        requestId = requestId,
+        sessionId = sessionId,
+        text = text,
+    )
+    val pending = PendingMessageSend(
+        requestId = requestId,
+        sessionId = sessionId,
+        text = text,
+        sentAtEpochMillis = System.currentTimeMillis(),
+    )
+    tokenStore.savePendingSend(state.value.selectedMacId.orEmpty(), pending)
+    _state.update {
+        it.copy(
+            pendingSend = pending,
+            commandStatuses = it.commandStatuses.upsertCommandStatus(
+                MobileCommandStatus(requestId, "message.send", MobileCommandState.Pending),
+            ),
+        )
+    }
+    val sent = client.sendCommand(envelope)
+    if (!sent) {
+        // Sending failed before the bytes left the phone: the draft and pending id stay ready so a
+        // later request.status lookup (never an auto-resend) can reconcile the outcome.
+        _state.update {
+            it.copy(
+                logLines = it.logLines.append(
+                    GatewayLogLine(
+                        "error",
+                        getApplication<Application>().getString(R.string.lan_message_not_confirmed),
+                    )
+                ),
+            )
+        }
+    }
+}
+
+private fun reconcileRestrictedLanPending() {
+    val current = state.value
+    val pending = current.pendingSend ?: return
+    if (current.status != ConnectionStatus.Connected) return
+    client.sendCommand(restrictedLanStatusEnvelope(pending.requestId, pending.sessionId))
+}
+
+/** The host accepted the message with the given request id; clear the persisted draft and id. */
+private fun markRestrictedLanAccepted(requestId: String) {
+    val current = state.value
+    val pending = current.pendingSend
+    if (pending == null || pending.requestId != requestId) return
+    tokenStore.clearPendingSend(current.selectedMacId.orEmpty())
+    _state.update {
+        val sessionId = pending.sessionId
+        val updated = if (sessionId != null && it.lanDrafts[sessionId] == pending.text) {
+            it.updateLanDraft(sessionId, "")
+        } else it
+        updated.copy(pendingSend = null)
+    }
+}
+
+/** A definitive rejection produced no side effect, so drop the id but keep the draft to retry. */
+private fun releaseRestrictedLanPendingKeepDraft(requestId: String) {
+    val current = state.value
+    val pending = current.pendingSend
+    if (pending == null || pending.requestId != requestId) return
+    tokenStore.clearPendingSend(current.selectedMacId.orEmpty())
+    _state.update { it.copy(pendingSend = null) }
+}
+
+fun queueCurrentMessage() {
+        if (state.value.isRestrictedLan) return
         val current = state.value
         val text = current.messageText.trim()
         if (text.isEmpty()) return
@@ -1112,6 +1558,7 @@ private fun configureSession(payload: JSONObject) {
     }
 
     fun clearQueue() {
+        if (state.value.isRestrictedLan) return
         val sent = send(
             GatewayEnvelope(
                 type = "queue.update",
@@ -1133,6 +1580,7 @@ private fun configureSession(payload: JSONObject) {
     }
 
     fun decideTool(approval: PendingToolApproval, approved: Boolean) {
+        if (state.value.isRestrictedLan) return
         val decision = if (approved) "approve" else "reject"
         val payload = JSONObject()
             .put("id", approval.id)
@@ -1184,6 +1632,7 @@ private fun configureSession(payload: JSONObject) {
     }
 
     fun decidePatch(proposal: PatchProposal, approved: Boolean) {
+        if (state.value.isRestrictedLan) return
         val decision = if (approved) "approve" else "reject"
         val payload = JSONObject()
             .put("id", proposal.id)
@@ -1252,6 +1701,7 @@ private fun configureSession(payload: JSONObject) {
     }
 
     fun killJob(job: GatewayJob) {
+        if (state.value.isRestrictedLan) return
         val payload = JSONObject().put("job_id", job.handle.ifBlank { job.id })
         val sent = send(
             GatewayEnvelope(
@@ -1274,6 +1724,7 @@ private fun configureSession(payload: JSONObject) {
     }
 
     private fun updateQueue(message: GatewayQueuedMessage, action: String, logStringId: Int): Boolean {
+        if (state.value.isRestrictedLan) return false
         val payload = JSONObject()
             .put("action", action)
             .put("message_id", message.id)
@@ -1301,6 +1752,7 @@ private fun configureSession(payload: JSONObject) {
     private fun ensureCompatibleGateway(
         health: GatewayHealth,
         requiresPairingAllowed: Boolean = true,
+        isLanPairing: Boolean = false,
     ) {
         if (health.protocolVersion != MOBILE_GATEWAY_PROTOCOL_VERSION) {
             throw IllegalStateException(
@@ -1311,11 +1763,35 @@ private fun configureSession(payload: JSONObject) {
             )
         }
         if (requiresPairingAllowed && !health.pairingAllowed) {
+            if (isLanPairing) throw invalidatedLanPairing()
             throw IllegalStateException(
                 getApplication<Application>().getString(R.string.error_gateway_pairing_not_allowed)
             )
         }
     }
+
+    private suspend fun resolveCompactCertificate(
+        payload: PairingPayload,
+        tunnel: PublicRelayTunnel? = null,
+    ): PairingPayload {
+        if (!payload.requiresCertificateFetch()) return payload
+        val expected = payload.certificateSha256
+            ?: throw IllegalStateException(getApplication<Application>().getString(R.string.error_pairing_payload_invalid))
+        val certificateDer = try {
+            if (tunnel == null) CertificateTrustAnchor.fetchPinnedDer(payload.baseUrl, expected)
+            else CertificateTrustAnchor.fetchPinnedDer(tunnel, expected)
+        } catch (error: CertificateTrustAnchor.FingerprintMismatchException) {
+            throw IllegalStateException(
+                getApplication<Application>().getString(R.string.error_lan_certificate_mismatch),
+                error,
+            )
+        }
+        return payload.copy(certificateDer = certificateDer)
+    }
+
+    private fun invalidatedLanPairing(): IllegalStateException = IllegalStateException(
+        getApplication<Application>().getString(R.string.error_lan_pairing_invalidated)
+    )
 
     private fun ensurePairingPayloadUsable(payload: PairingPayload) {
         if (!payload.hasCompatibleProtocol()) {
@@ -1326,7 +1802,7 @@ private fun configureSession(payload: JSONObject) {
                 )
             )
         }
-        if (payload.isExpired()) {
+        if (payload.isExpiredBeforeContact()) {
             throw IllegalStateException(
                 getApplication<Application>().getString(R.string.error_pairing_payload_expired)
             )
@@ -1346,10 +1822,11 @@ private fun configureSession(payload: JSONObject) {
     private suspend fun checkFirstReachableHealth(
         baseUrl: String,
         fallbackBaseUrls: List<String>,
+        healthClient: MobileGatewayClient = MobileGatewayClient.default(),
     ): ReachableGateway {
         var lastError: Throwable? = null
         com.willdeep.android.mobile.connectionBaseUrls(baseUrl, fallbackBaseUrls).forEach { candidate ->
-            runCatching { client.checkHealth(candidate) }
+            runCatching { healthClient.checkHealth(candidate) }
                 .onSuccess { health -> return ReachableGateway(candidate, health) }
                 .onFailure { lastError = it }
         }
@@ -1357,6 +1834,15 @@ private fun configureSession(payload: JSONObject) {
             getApplication<Application>().getString(R.string.error_gateway_health_target_missing)
         )
     }
+
+    // A saved restricted host is probed with a client pinned to its stored certificate.
+    private fun savedHealthClient(): MobileGatewayClient =
+        MobileGatewayClient.pinnedTo(tokenStore.load()?.takeIf { it.isRestrictedLan }?.certificateDer)
+
+    private suspend fun <T> withPublicGateway(
+        route: PublicRelayRoute,
+        block: suspend (PublicRelayTunnel) -> T,
+    ): T = withPublicRelayTunnel(route, block = block)
 
     private fun updateGatewayHealth(payload: PairingPayload, health: GatewayHealth) {
         updateGatewayHealth(
@@ -1390,7 +1876,23 @@ private fun configureSession(payload: JSONObject) {
         super.onCleared()
     }
 
+    /**
+     * Return the gateway client whose TLS trust matches the current credential. LAN pairings
+     * pin the scanned DER; every other credential uses the system store. Recreating the client
+     * for a LAN host only happens when the certificate anchor actually changes.
+     */
+    private fun clientForCertificate(der: String?): MobileGatewayClient {
+        val key = der ?: ""
+        val current = client
+        if (clientKey == key) return current
+        val next = MobileGatewayClient.pinnedTo(der)
+        client = next
+        clientKey = key
+        return next
+    }
+
     private fun send(envelope: GatewayEnvelope): Boolean {
+        if (state.value.isRestrictedLan && envelope.type != "session.list") return false
         val sent = client.sendCommand(envelope)
         _state.update {
             val commandStatus = if (sent) {
@@ -1422,9 +1924,112 @@ private fun configureSession(payload: JSONObject) {
         return sent
     }
 
+    private fun handleRestrictedLanEvent(event: GatewayEvent): Boolean {
+        when (event) {
+            GatewayEvent.Connected, GatewayEvent.Disconnected,
+            is GatewayEvent.ConnectionClosed, is GatewayEvent.ConnectionFailed -> return false
+            is GatewayEvent.Snapshot -> {
+                val previous = state.value
+                val firstSnapshot = !lanSnapshotReceived
+                lanSnapshotReceived = true
+                pendingAttentionActions.forEach(::cancelAttentionNotification)
+                pendingAttentionActions = emptyList()
+                requestedAttentionSessionId = null
+                _state.update { it.applyLanSnapshot(event) }
+                advanceLanCreation(afterSnapshot = true)
+                if (firstSnapshot) {
+                    val hasInitialControlSession = state.value.museTermControl.initialSessionId != null
+                    if (previous.confirmedLanCreateSessionId == null && !hasInitialControlSession) {
+                        previous.selectedSessionId?.let(::selectLanSession)
+                    }
+                    reconcileRestrictedLanPending()
+                    checkLanCreation()
+                }
+            }
+            is GatewayEvent.SessionCreated -> {
+                if (lanSnapshotReceived) acceptLanCreation(event.requestId, event.sessionId)
+            }
+            is GatewayEvent.SessionUpsert -> _state.update { current ->
+                current.copy(sessions = current.sessions.map { session ->
+                    if (session.id == event.session.id) event.session.copy(workspacePath = "") else session
+                })
+            }
+            is GatewayEvent.RequestStatus -> {
+                when (event.operation) {
+                    LAN_CREATE_OPERATION -> handleLanCreationStatus(event)
+                    null, "message.send" -> updateLanSendStatus(event.requestId, event.status)
+                }
+            }
+            is GatewayEvent.RoundTripAccepted -> updateLanSendStatus(event.requestId, event.status)
+            is GatewayEvent.Ack -> Unit
+            is GatewayEvent.Error -> {
+                val current = state.value
+                if (event.commandId != null && event.commandId == current.lanSelectionCommandId) {
+                    _state.update { it.showLanSession(current.lanActiveSessionId) }
+                    client.sendCommand(GatewayEnvelope(type = "session.list"))
+                }
+                if (event.commandId != null && event.commandId == current.pendingLanCreateId) checkLanCreation()
+            }
+            is GatewayEvent.MessageAppend -> _state.update {
+                it.updateLanHistory(event.message.sessionId) { messages ->
+                    messages.filterNot { message -> message.id == event.message.id } + event.message
+                }
+            }
+            is GatewayEvent.MessageDelta -> _state.update {
+                it.updateLanHistory(event.sessionId) { messages ->
+                    messages.appendDelta(event.sessionId, event.messageId, event.text)
+                }
+            }
+            is GatewayEvent.MessageDone -> _state.update {
+                it.updateLanHistory(event.sessionId) { messages ->
+                    messages.markMessageDone(event.sessionId, event.messageId)
+                }
+            }
+            else -> Unit
+        }
+        return true
+    }
+
+    private fun handleLanCreationStatus(event: GatewayEvent.RequestStatus) {
+        if (!lanSnapshotReceived || event.requestId != state.value.pendingLanCreateId) return
+        when (event.status) {
+            "accepted" -> {
+                if (event.sessionId == null) {
+                    finishLanCreation(notice = LanCreateNotice.Unavailable)
+                } else {
+                    acceptLanCreation(event.requestId, event.sessionId)
+                }
+            }
+            "rejected" -> finishLanCreation(notice = LanCreateNotice.Rejected)
+            "unknown" -> showUnknownLanCreation()
+        }
+    }
+
+    private fun updateLanSendStatus(requestId: String, status: String) {
+        if (requestId != state.value.pendingSend?.requestId) return
+        when (status) {
+            "accepted" -> markRestrictedLanAccepted(requestId)
+            "rejected" -> releaseRestrictedLanPendingKeepDraft(requestId)
+        }
+        _state.update {
+            val statuses = if (status == "accepted") {
+                it.commandStatuses.markCommandAccepted(requestId, "message.send")
+            } else {
+                it.commandStatuses.markCommandFailed(
+                    requestId, getApplication<Application>().getString(R.string.lan_message_not_confirmed),
+                )
+            }
+            it.copy(commandStatuses = statuses)
+        }
+    }
+
     private fun handleGatewayEvent(event: GatewayEvent) {
+        val isLan = state.value.isRestrictedLan || (event is GatewayEvent.Snapshot && event.isRestrictedLan)
+        if (isLan && event.isDesktopHeartbeatEvent()) noteDesktopEventReceived()
+        if (isLan && handleRestrictedLanEvent(event)) return
         if (event.isDesktopHeartbeatEvent()) noteDesktopEventReceived()
         if (event is GatewayEvent.ConnectionClosed || event is GatewayEvent.ConnectionFailed || event == GatewayEvent.Disconnected) {
+            resetLanConnectionState()
             _state.update {
                 it.copy(queueEdit = it.queueEdit?.copy(commandId = null,
                     error = getApplication<Application>().getString(R.string.error_websocket_not_connected)))
@@ -1433,6 +2038,7 @@ private fun configureSession(payload: JSONObject) {
 
         when (event) {
             GatewayEvent.Connected -> {
+                resetLanConnectionState()
                 transportConnectedAtMillis = SystemClock.elapsedRealtime()
                 lastDesktopEventAtMillis = 0L
                 _state.update {
@@ -1482,14 +2088,21 @@ private fun configureSession(payload: JSONObject) {
             }
             is GatewayEvent.ConnectionFailed -> {
                 stopHeartbeatMonitor()
+                val message = event.message.ifBlank {
+                    if (state.value.isPublicRelay) {
+                        getApplication<Application>().getString(R.string.error_public_relay_unavailable)
+                    } else {
+                        getApplication<Application>().getString(R.string.error_websocket_not_connected)
+                    }
+                }
                 _state.update {
                     it.copy(
                         isTransportConnected = false,
-                        errorMessage = event.message,
+                        errorMessage = message,
                         logLines = it.logLines.append(
                             GatewayLogLine(
                                 "error",
-                                getApplication<Application>().getString(R.string.websocket_failed_log, event.message),
+                                getApplication<Application>().getString(R.string.websocket_failed_log, message),
                             )
                         ),
                     )
@@ -1509,6 +2122,7 @@ private fun configureSession(payload: JSONObject) {
                     it.copy(
                         sessions = event.sessions,
                         selectedSessionId = selectedSessionId,
+                        canSend = true,
                         pendingTools = event.pendingTools,
                         toolAnswers = it.toolAnswers.keepAnswersFor(event.pendingTools),
                         toolConfirmations = it.toolConfirmations.keepConfirmationsFor(event.pendingTools),
@@ -1518,9 +2132,7 @@ private fun configureSession(payload: JSONObject) {
                         },
                         jobs = event.jobs,
                         queuedMessages = event.queuedMessages,
-                        conversationMessages = event.messages.filterForSession(
-                            selectedSessionId,
-                        ),
+                        conversationMessages = event.messages.filterForSession(selectedSessionId),
                         worktree = event.worktrees.forSession(selectedSessionId),
                         status = ConnectionStatus.Connected,
                     )
@@ -1535,6 +2147,7 @@ private fun configureSession(payload: JSONObject) {
                 }
                 flushPendingAttentionActions()
             }
+            is GatewayEvent.SessionCreated -> Unit
             is GatewayEvent.SessionUpsert -> {
                 val previousSessionId = state.value.selectedSessionId
                 _state.update {
@@ -1571,6 +2184,66 @@ private fun configureSession(payload: JSONObject) {
                 }
                 if (event.commandType == "session.configure" || event.commandType == "session.select") requestCapabilities()
                 if (event.commandType in setOf("queue.update", "session.select")) send(GatewayEnvelope(type = "session.list"))
+            }
+            is GatewayEvent.RoundTripAccepted -> {
+                // Host accepted this message only when the matching request id reports accepted.
+                when (event.status) {
+                    "accepted" -> markRestrictedLanAccepted(event.requestId)
+                    "rejected" -> releaseRestrictedLanPendingKeepDraft(event.requestId)
+                }
+                _state.update {
+                    it.copy(
+                        commandStatuses = if (event.status == "accepted") {
+                            it.commandStatuses.markCommandAccepted(
+                                commandId = event.rawId ?: event.requestId,
+                                commandType = event.commandType,
+                            )
+                        } else {
+                            it.commandStatuses.markCommandFailed(
+                                commandId = event.requestId,
+                                message = getApplication<Application>().getString(R.string.lan_message_not_confirmed),
+                            )
+                        },
+                    )
+                }
+            }
+            is GatewayEvent.RequestStatus -> {
+                when (event.status) {
+                    "accepted" -> {
+                        markRestrictedLanAccepted(event.requestId)
+                        _state.update {
+                            it.copy(
+                                commandStatuses = it.commandStatuses.markCommandAccepted(
+                                    commandId = event.requestId,
+                                    commandType = "message.send",
+                                ),
+                            )
+                        }
+                    }
+                    "rejected" -> {
+                        // A definitive rejection had no side effect: drop the id, keep the draft for a retry.
+                        releaseRestrictedLanPendingKeepDraft(event.requestId)
+                        _state.update {
+                            it.copy(
+                                commandStatuses = it.commandStatuses.markCommandFailed(
+                                    commandId = event.requestId,
+                                    message = getApplication<Application>().getString(R.string.lan_message_not_confirmed),
+                                ),
+                            )
+                        }
+                    }
+                    "unknown" -> {
+                        // Outcome unknown: keep the draft and request id, surface the status, never auto-resend.
+                        _state.update {
+                            it.copy(
+                                commandStatuses = it.commandStatuses.markCommandFailed(
+                                    commandId = event.requestId,
+                                    message = getApplication<Application>().getString(R.string.lan_message_not_confirmed),
+                                ),
+                            )
+                        }
+                    }
+                }
             }
             is GatewayEvent.Error -> {
                 val failedType = state.value.commandStatuses.firstOrNull { it.id == event.commandId }?.type
@@ -1767,10 +2440,34 @@ private fun configureSession(payload: JSONObject) {
         socketJob = null
         manuallyDisconnected = false
         client.disconnect()
-        tokenStore.clear()
+        val revokedId = state.value.selectedMacId
+        revokedId?.let { tokenStore.clearPendingSend(it) }
+        // A revoked pairing removes only the current host; other paired hosts stay intact.
+        val nextCredential = revokedId?.let(tokenStore::remove)
+        if (nextCredential != null) {
+            manuallyDisconnected = false
+            applySelectedCredential(nextCredential)
+            connect()
+            return
+        }
         _state.update {
-            it.copy(
+            it.withSelectedGatewayHost(null).copy(
                 isPaired = false,
+                isRestrictedLan = false,
+                isPublicRelay = false,
+                createdSessionId = null,
+                canSend = false,
+                canCreate = false,
+                pendingSend = null,
+                pendingLanCreateId = null,
+                confirmedLanCreateSessionId = null,
+                lanCreateNotice = null,
+                sessions = emptyList(),
+                selectedSessionId = null,
+                conversationMessages = emptyList(),
+                lanHistories = emptyMap(),
+                lanDrafts = emptyMap(),
+                messageText = "",
                 status = ConnectionStatus.Error,
                 errorMessage = getApplication<Application>().getString(R.string.error_device_revoked),
                 reconnectAttempt = 0,
@@ -1855,6 +2552,7 @@ private fun configureSession(payload: JSONObject) {
     }
 
     private fun registerRemotePushIfAvailable() {
+        if (state.value.isRestrictedLan) return
         if (!MobilePushManager.isUmengConfigured()) return
         val refreshedClientId = MobilePushManager.refreshStoredClientId(getApplication())
         val token = MobilePushTokenStore(getApplication()).load()
@@ -1882,6 +2580,7 @@ private fun List<StoredGatewayCredential>.toRemoteMacSummaries(
             originalName = credential.desktopName,
             alias = credential.alias,
             computerPlatform = credential.computerPlatform,
+            isMuseTerm = credential.isMuseTermConnection,
             lastDesktopResponseAtEpochMillis = credential.lastDesktopResponseAtEpochMillis,
             isSelected = credential.id == selectedId,
         )
@@ -1917,6 +2616,7 @@ internal fun GatewayEvent.Error.unsupportedCommandType(): String? {
 internal fun GatewayEvent.isDesktopHeartbeatEvent(): Boolean {
     return when (this) {
         is GatewayEvent.Snapshot,
+        is GatewayEvent.SessionCreated,
         is GatewayEvent.SessionUpsert,
         is GatewayEvent.MessageAppend,
         is GatewayEvent.MessageDelta,
@@ -1932,6 +2632,8 @@ internal fun GatewayEvent.isDesktopHeartbeatEvent(): Boolean {
         is GatewayEvent.WorkspacesUpdated,
         is GatewayEvent.CapabilitiesUpdated,
         is GatewayEvent.Ack,
+        is GatewayEvent.RoundTripAccepted,
+        is GatewayEvent.RequestStatus,
         is GatewayEvent.Error -> true
         GatewayEvent.Connected,
         GatewayEvent.Disconnected,

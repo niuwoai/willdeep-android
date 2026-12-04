@@ -15,7 +15,7 @@
 .externalNativeBuild
 .cxx
 local.properties
-/.signing/
+/.signing
 *.jks
 *.keystore
 hs_err_pid*.log
