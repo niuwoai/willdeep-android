@@ -483,7 +483,7 @@ class MobileGatewayViewModel(application: Application) : AndroidViewModel(applic
     private suspend fun probePairingHealth(payload: PairingPayload, tunnel: PublicRelayTunnel? = null): GatewayHealth {
         val certificate = payload.certificateDer
         return when {
-            tunnel != null && certificate != null -> MobileGatewayClient.pinnedTo(certificate).checkHealth(tunnel.baseUrl)
+            tunnel != null && certificate != null -> MobileGatewayClient.through(tunnel, certificate).checkHealth(tunnel.baseUrl)
             certificate != null -> MobileGatewayClient.pinnedTo(certificate).checkHealth(payload.baseUrl)
             else -> checkFirstReachableHealth(payload.baseUrl, payload.fallbackBaseUrls).health
         }

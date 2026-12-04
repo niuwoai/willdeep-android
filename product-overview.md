@@ -1,6 +1,6 @@
 # Product Overview
 
-> Last updated: 2026-12-05 | Current version: v1.29.0-rc1 (build 131)
+> Last updated: 2026-12-05 | Current version: v1.29.0-rc2 (build 132)
 
 ## MuseTerm Control
 
@@ -13,7 +13,7 @@
 
 - A `MTR1:` QR carries a relay room, route token, one-time claim token, the inner gateway certificate SHA-256 and an expiry. The route always uses the fixed `https://j.niuwoai.com/ws/broadcast/<room>` endpoint; a custom relay origin is never accepted.
 - Each inner HTTPS/WebSocket connection gets its own private `127.0.0.1` tunnel socket. The tunnel listens only for sockets it issued, relays the shared `museterm.pilot-tls.v1` frames through the existing WSS, and rejects replayed, skipped, oversized or misrouted frames. Outer TLS uses the platform trust store with redirects disabled.
-- Inside the tunnel the phone first verifies the gateway certificate against the QR digest, then reuses that DER as the sole pin for the health, claim and WebSocket calls while still checking the `127.0.0.1` hostname. The relay only sees Base64 TLS records.
+- Inside the tunnel the phone first verifies the gateway certificate against the QR digest, then reuses that DER as the sole pin for the health, claim and WebSocket calls while still checking the `127.0.0.1` hostname. This includes manual connection checks from a scanned `MTR1:` code. The relay only sees Base64 TLS records.
 - Route, device token and pinned certificate are stored in encrypted preferences, separate from LAN and legacy relay credentials. Reconnect opens a new tunnel and pipe; disconnect, switching hosts, revocation and app teardown release them.
 - Public pairings keep the restricted-chat rules: read-only until the Mac grants `can_send`/`can_create`, no automatic resend, and revocation removes only that host.
 - Protocol and verification details: [docs/PUBLIC_RELAY_PAIRING.md](docs/PUBLIC_RELAY_PAIRING.md). Not yet verified against the live relay, a real gateway through the tunnel, or a device.
