@@ -1,6 +1,9 @@
 package com.willdeep.android.mobile
 
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import okhttp3.Protocol
 import okhttp3.Request
@@ -18,6 +21,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.IOException
 import java.net.Socket
 import java.security.MessageDigest
 import java.util.Base64
@@ -231,7 +235,26 @@ class PublicRelayPairingTest {
         }
     }
 
+    @Test
+    fun pinnedHealthProbeSendsTlsThroughTheTunnel() = runBlocking {
+        val relay = FakeRelay()
+        val route = requireNotNull(PublicRelayRoute.parse(room, routeToken))
+        withPublicRelayTunnel(route, webSocketFactory = relay, testOrigin = "https://relay.invalid".toHttpUrl()) { tunnel ->
+            val probe = async {
+                runCatching { MobileGatewayClient.through(tunnel, testCertificateDer).checkHealth(tunnel.baseUrl) }
+            }
+            val frame = withContext(Dispatchers.IO) { relay.frames.awaitKind("data") }
+            val tlsRecord = Base64.getDecoder().decode(frame.getString("tls"))
+            assertEquals(TLS_HANDSHAKE_RECORD_TYPE, tlsRecord.first().toInt())
+            // The fake relay does not send a TLS server response.
+            tunnel.close()
+            assertTrue(probe.await().exceptionOrNull() is IOException)
+        }
+    }
+
     private companion object {
+        const val TLS_HANDSHAKE_RECORD_TYPE = 22
+
         // 127.0.0.1 with IP SAN 127.0.0.1 (shared test fixture, not a production secret).
         const val testCertificateDer = "MIIC+TCCAeGgAwIBAgIUVg7oXR74PGhSA4hACmC1t5d+VGAwDQYJKoZIhvcNAQELBQAwFDESMBAGA1UEAwwJMTI3LjAuMC4xMB4XDTI2MTIwMjA5MDUwM1oXDTM2MTEyOTA5MDUwM1owFDESMBAGA1UEAwwJMTI3LjAuMC4xMIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAxNqxH/3nw4Y2Kme3TA1oK/GYQaDUkq+xkn7cihfPLBu46o4IdvyWhvPuXXq7ldlu72Gn6khvrb33kkQ6bR6vlEkXlPX2AjZg/qV25vY7qNJMK7pjCoy4n5eQ075RgYmAqOKZuVHWTcFAKRFAehljP2hTAJZNFgJIiiRiuFcA0+W9MYU75pJAMU0rWy72ZPGpjtgn6SIZuDzbYtZ8hoUZRkGz3mdyTOnv4/l+l+GPLw78JAOIS4thorYRSMCWFJOrXBYNDOr688/+eouHH6UgftPVHYRtG+Bq8i1USmb7cWe0ziSOemJSVG5o5myXCQ7kwvDLTa0Ni3nb6Pfjhdfx6wIDAQABo0MwQTAdBgNVHQ4EFgQU9DhohSRHBSjhKWaJwBOgc7j7vTwwDwYDVR0TAQH/BAUwAwEB/zAPBgNVHREECDAGhwR/AAABMA0GCSqGSIb3DQEBCwUAA4IBAQC9l1+AQ8n2tEovDSj3cIfGbcdVFLgRu0PlrIHf0QWJU/DBbkqR1Nw1N8k4+ttNELTI//DhlrJMdH9u/sho56hWaOILdMrHYZmJC+vyo/rov4PR2RTVit31YzsWFiOwDrBC3OSQClbdA4ZB2CxNujVK+74doQJVt1Nxw6DGAnA3OruH+mpA+QrPGd2lIj5im+erYkoCxf2hycrKdOEpz0EkIu3OIppM5GpZD/zeA7RPqLz1jnOaIB4KmBNFMhShUa0gRB0SCQhc/YUC8+yBxdRlziTYias8vQ0nccUZqMoptAUeNmbiwT+gPeuZHA/OPQJSUAWzl+Q83CrbGUhoqKrG"
     }

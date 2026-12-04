@@ -1,6 +1,6 @@
 # Public internet pairing (`MTR1:`)
 
-> Status: implemented, not deployed. Android 1.29.0-rc1 (build 131). Shared protocol decision:
+> Status: implemented, not deployed. Android 1.29.0-rc2 (build 132). Shared protocol decision:
 > [MuseTerm internet access design](https://github.com/niuwoai/museterm/blob/develop/docs/decisions/2026-12-04-mobile-internet-access.md).
 
 ## Pairing code
@@ -79,7 +79,8 @@ See the [mobile gateway contract](MOBILE_GATEWAY_REQUIREMENTS.md#museterm-contro
 `./gradlew --offline :app:testDebugUnitTest` covers the shared MAC vector (room 16×0x00,
 route 32×0x01, claim 32×0x02, SHA-256(0x30), expiry 2030-01-01T00:00:00Z), MTR1
 rejection cases, frame sequence/replay/size limits, admission-only loopback forwarding,
-encrypted credential round-trip and the exact-DER pin. `LanChatStateTest` covers the
+encrypted credential round-trip, the exact-DER pin, and forwarding a pinned health
+probe's TLS handshake through a fake relay. `LanChatStateTest` covers the
 `museterm_control` contract, the one-time first open after pairing, and clearing on host
 switch. Not covered: a real WSS relay, an
 actual TLS gateway inside the tunnel, an emulator/device run, and the live
