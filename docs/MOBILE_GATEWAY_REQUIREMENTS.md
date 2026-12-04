@@ -1,6 +1,29 @@
 # WillDeep Android Mobile Gateway Requirements
 
-> Last updated: 2026-12-02 | Android version: v1.27.0-rc1 | Protocol: mobile-gateway.v1
+> Last updated: 2026-12-05 | Android version: v1.29.0-rc1 (build 131) | Protocol: mobile-gateway.v1
+
+## MuseTerm control space
+
+- The host opts into the dedicated control space with the optional JSON boolean `museterm_control` in `state.snapshot.payload`. Android requires both `museterm_lan` and `museterm_control` to be JSON `true`. Legacy restricted snapshots without the marker keep the existing view. Ordinary WillDeep snapshots use the existing workspace view.
+
+```json
+{"type":"state.snapshot","payload":{"museterm_lan":true,"museterm_control":true,
+ "active_session_id":"<session>","sessions":[{"id":"<session>","title":"..."}],
+ "can_create":true,"can_send":true,"messages":[]}}
+```
+- The host prepares the initial chat and sends the restricted snapshot with `active_session_id`, the granted `sessions`, `can_create` and `can_send`. Android opens the host-selected chat once after QR pairing if that ID is in `sessions`. If the first control snapshot has no granted active chat, Android shows the list. Android sends no command to initialize or select the host-prepared chat on first entry.
+- Further snapshots and reconnects do not trigger this pairing navigation. Switching credentials clears the control marker and pending navigation. Android discards events from the previously selected credential and waits for the newly selected host's snapshot to determine its mode.
+- The control space shows granted chats and a text composer. `can_create` and `can_send` retain their existing meaning, and mobile requests reuse the restricted ACK and idempotency rules below. The marker grants no terminal input or other command permissions. Workspace browsing, approvals and attachments remain unavailable in the control space.
+- A successful `MTR1:` claim leaves Android in the connection or chat preparation view until the first snapshot arrives. A lost connection offers a retry. See [Public internet pairing](PUBLIC_RELAY_PAIRING.md).
+
+| Area | Expected |
+|---|---|
+| Marker | Only JSON `true` on both `museterm_lan` and `museterm_control` enables the control space; strings, missing keys, or `false` keep the existing view. |
+| First open | After QR pairing, the first snapshot opens the granted `active_session_id` once; without a granted active chat the list stays open. |
+| Repeat navigation | Later snapshots, returning to the list, and reconnects do not force the chat open again; Android sends no initial select or create command. |
+| Host switch | A newly selected computer starts without the control marker or pending navigation; events from the previous host are ignored. |
+| Permissions | `can_create`/`can_send`, ACK, idempotency and no-auto-resend rules are unchanged; the marker grants no terminal input. |
+| Legacy | Snapshots without the control marker keep the existing restricted or ordinary WillDeep behavior. |
 
 ## LAN-restricted MuseTerm gateway (v1.27.0-rc1)
 

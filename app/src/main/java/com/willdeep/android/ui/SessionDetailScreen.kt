@@ -88,12 +88,20 @@ fun SessionDetailScreen(
     onScan: () -> Unit,
 ) {
     val activeSession: GatewaySession? = state.sessions.firstOrNull { it.id == state.selectedSessionId }
-    val titleText = activeSession?.title?.ifBlank {
-        activeSession.projectName?.ifBlank { null }
-            ?: activeSession.workspaceName.ifBlank { activeSession.id.take(8) }
-    } ?: stringResource(R.string.session_detail_title)
-    val subtitleText = activeSession?.projectName?.ifBlank { null }
-        ?: activeSession?.workspaceName?.ifBlank { null }
+    val isControl = state.isMuseTermControl
+    val titleText = if (isControl) {
+        activeSession?.title?.takeIf(String::isNotBlank) ?: stringResource(R.string.museterm_untitled_chat)
+    } else {
+        activeSession?.title?.ifBlank {
+            activeSession.projectName?.ifBlank { null }
+                ?: activeSession.workspaceName.ifBlank { activeSession.id.take(8) }
+        } ?: stringResource(R.string.session_detail_title)
+    }
+    val subtitleText = if (isControl) {
+        stringResource(R.string.museterm_control_title)
+    } else {
+        activeSession?.projectName?.ifBlank { null } ?: activeSession?.workspaceName?.ifBlank { null }
+    }
     val sessionId = state.selectedSessionId
     val scopedState = state.copy(
         pendingTools = state.pendingTools.filter { it.sessionId == sessionId },

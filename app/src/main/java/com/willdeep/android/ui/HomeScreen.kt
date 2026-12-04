@@ -117,11 +117,14 @@ fun HomeScreen(
 ) {
     val isPaired = state.isPaired
     val isConnected = state.status == ConnectionStatus.Connected
+    val isControl = state.isMuseTermControl && !state.isPairingPublicRelay
 
     Scaffold(
         topBar = {
             TopAppBar(
-                title = {},
+                title = {
+                    if (isControl) Text(stringResource(R.string.museterm_control_title))
+                },
                 actions = {
                     IconButton(onClick = onScanClick) {
                         Icon(
@@ -136,7 +139,7 @@ fun HomeScreen(
             )
         },
         floatingActionButton = {
-            if (isPaired && (!state.isRestrictedLan ||
+            if (isPaired && !state.isPairingPublicRelay && (!state.isRestrictedLan ||
                     (isConnected && state.canCreate && state.pendingLanCreateId == null))
             ) {
                 ExtendedFloatingActionButton(
@@ -163,8 +166,10 @@ fun HomeScreen(
                 .padding(horizontal = 20.dp),
         ) {
             Spacer(Modifier.height(6.dp))
-            if (state.isRestrictedLan) LanCreateStatus(state, onCheckLanCreation)
-            if (!isPaired) {
+            if (state.isRestrictedLan && !state.isPairingPublicRelay) LanCreateStatus(state, onCheckLanCreation)
+            if (state.isPairingPublicRelay) {
+                MuseTermHostPreparation(state, onConnect, Modifier.weight(1f))
+            } else if (!isPaired) {
                 NotPairedBody(
                     state = state,
                     onScanClick = onScanClick,
@@ -592,6 +597,14 @@ private fun PairedBody(
                 onScanClick = onScanClick,
             )
         }
+        if (state.isAwaitingPublicHostSnapshot) {
+            MuseTermHostPreparation(state, onConnect, Modifier.weight(1f))
+            return@Column
+        }
+        if (state.isMuseTermControl) {
+            MuseTermControlSessions(state, onSelectSession, Modifier.weight(1f))
+            return@Column
+        }
         val attentionCount = state.pendingTools.size + state.patchProposals.size
         if (!state.isRestrictedLan && attentionCount > 0) {
             Spacer(Modifier.height(8.dp))
@@ -715,6 +728,68 @@ private fun PairedBody(
 }
 
 @Composable
+private fun MuseTermHostPreparation(state: MobileGatewayUiState, onConnect: () -> Unit, modifier: Modifier) {
+    val canRetry = !state.isPairingPublicRelay &&
+        state.status in setOf(ConnectionStatus.Disconnected, ConnectionStatus.Error)
+    val text = when {
+        canRetry -> state.errorMessage?.takeIf(String::isNotBlank) ?: stringResource(R.string.status_disconnected)
+        state.isTransportConnected && !state.isPairingPublicRelay -> stringResource(R.string.museterm_preparing_chat)
+        else -> stringResource(R.string.museterm_connecting)
+    }
+    Column(
+        modifier = modifier.fillMaxWidth().padding(horizontal = 16.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically),
+    ) {
+        if (!canRetry) CircularProgressIndicator(modifier = Modifier.size(22.dp), strokeWidth = 2.dp)
+        Text(text, style = MaterialTheme.typography.bodyLarge)
+        if (canRetry) {
+            FilledTonalButton(onClick = onConnect) { Text(stringResource(R.string.connect_button)) }
+        }
+    }
+}
+
+@Composable
+private fun MuseTermControlSessions(
+    state: MobileGatewayUiState,
+    onSelectSession: (String) -> Unit,
+    modifier: Modifier,
+) {
+    LazyColumn(
+        modifier = modifier.fillMaxWidth(),
+        contentPadding = PaddingValues(top = 12.dp, bottom = 96.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        if (state.sessions.isEmpty()) {
+            item {
+                Text(
+                    text = stringResource(R.string.museterm_no_chats),
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+        items(state.sessions, key = { it.id }) { session ->
+            Surface(
+                onClick = { onSelectSession(session.id) },
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(18.dp),
+                color = if (session.id == state.selectedSessionId) MaterialTheme.colorScheme.surfaceVariant
+                    else MaterialTheme.colorScheme.surface,
+            ) {
+                Text(
+                    text = session.title.ifBlank { stringResource(R.string.museterm_untitled_chat) },
+                    style = MaterialTheme.typography.titleMedium,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
+}
+
+@Composable
 private fun RemoteMacSelector(
     state: MobileGatewayUiState,
     onClick: () -> Unit,
@@ -750,7 +825,7 @@ private fun RemoteMacSelector(
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
-                    painter = painterResource(remoteComputerIcon(selectedMac?.computerPlatform.orEmpty())),
+                    painter = painterResource(remoteComputerIcon(selectedMac?.computerPlatform.orEmpty(), selectedMac?.isMuseTerm == true)),
                     contentDescription = null,
                     tint = statusColor,
                     modifier = Modifier.size(21.dp),
@@ -979,7 +1054,7 @@ private fun RemoteMacPickerSheet(
                         horizontalArrangement = Arrangement.spacedBy(11.dp),
                     ) {
                         Icon(
-                            painter = painterResource(remoteComputerIcon(mac.computerPlatform)),
+                            painter = painterResource(remoteComputerIcon(mac.computerPlatform, mac.isMuseTerm)),
                             contentDescription = null,
                             tint = if (selected && state.status == ConnectionStatus.Connected) {
                                 Color(0xFF2F9E44)

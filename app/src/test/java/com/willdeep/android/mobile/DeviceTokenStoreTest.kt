@@ -15,6 +15,20 @@ class DeviceTokenStoreTest {
     }
 
     @Test
+    fun museTermIdentityUsesThePairingTypeNotTheEditableNameOrPlatform() {
+        val named = credential("https://relay.example.com", "ordinary", "MuseTerm")
+        val route = checkNotNull(PublicRelayRoute.parse("mtr-" + "a".repeat(32), "A".repeat(43)))
+        val separate = named.copy(relayRoom = null, publicRelay = route, alias = "My computer", computerPlatform = "linux")
+        val pinned = named.copy(relayRoom = null, certificateDer = "fixture-der")
+
+        assertEquals(false, named.isMuseTermConnection)
+        assertEquals(true, separate.isMuseTermConnection)
+        assertEquals("My computer", separate.displayName)
+        assertEquals(true, pinned.isMuseTermConnection)
+        assertEquals(false, pinned.copy(desktopName = "macOS:test").isMuseTermConnection)
+    }
+
+    @Test
     fun sameNameComputersKeepIndependentAliasesAndPlatforms() {
         val home = credential("https://relay.example.com", "home", "WillDeep CLI")
             .copy(alias = "家里的 Mac", computerPlatform = "macos")
