@@ -2,6 +2,7 @@
 
 package com.willdeep.android.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -92,11 +93,27 @@ fun WillDeepApp(
         screen = "session"
         viewModel.consumeLanCreatedSession(createdSessionId)
     }
-    LaunchedEffect(state.isRestrictedLan, state.status, state.selectedSessionId) {
-        if (state.isRestrictedLan && state.status == ConnectionStatus.Connected &&
-            state.selectedSessionId == null && screen == "session"
-        ) screen = "home"
+    LaunchedEffect(state.selectedMacId, state.museTermControl.initialSessionId, screen) {
+        val hostId = state.selectedMacId ?: return@LaunchedEffect
+        val sessionId = state.museTermControl.initialSessionId ?: return@LaunchedEffect
+        if (screen == "home" && viewModel.consumeInitialControlSession(hostId, sessionId)) {
+            screen = "session"
+        }
     }
+    val awaitingPublicHost = state.isPairingPublicRelay || state.isAwaitingPublicHostSnapshot
+    val hideConversation = awaitingPublicHost ||
+        (state.isRestrictedLan && state.status == ConnectionStatus.Connected && state.selectedSessionId == null)
+    val hideAttention = awaitingPublicHost || state.isRestrictedLan
+    val requestedScreen = screen
+    val visibleScreen = when (requestedScreen) {
+        "session" -> if (hideConversation) "home" else requestedScreen
+        "attention" -> if (hideAttention) "home" else requestedScreen
+        else -> requestedScreen
+    }
+    LaunchedEffect(requestedScreen, visibleScreen) {
+        if (requestedScreen != visibleScreen && screen == requestedScreen) screen = visibleScreen
+    }
+    BackHandler(enabled = state.isMuseTermControl && screen == "session") { screen = "home" }
 
     LaunchedEffect(sharedMessageVersion) {
         viewModel.importSharedMessage(sharedMessageText)
@@ -129,7 +146,7 @@ fun WillDeepApp(
         }
     }
 
-    when (screen) {
+    when (visibleScreen) {
         "scanner" -> ScannerScreen(
             onBack = { screen = "home" },
             onPayloadScanned = { payload ->

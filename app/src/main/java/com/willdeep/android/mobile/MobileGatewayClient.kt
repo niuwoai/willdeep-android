@@ -15,6 +15,7 @@ import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import org.json.JSONObject
 import java.io.IOException
+import java.net.Proxy
 import java.util.concurrent.TimeUnit
 
 class MobileGatewayClient(
@@ -24,6 +25,7 @@ class MobileGatewayClient(
         .pingInterval(5, TimeUnit.SECONDS)
         .build(),
     private val certificateDer: String? = null,
+    private val tunnelBaseUrl: String? = null,
 ) {
     // A scanned LAN DER is the only trust anchor. Hostname verification is preserved (OkHttp's
     // default); only the CA store is replaced so the self-signed gateway certificate is accepted.
@@ -32,18 +34,22 @@ class MobileGatewayClient(
         .followSslRedirects(false)
         .also { builder ->
             if (!certificateDer.isNullOrBlank()) {
-                builder.sslSocketFactory(
-                    CertificateTrustAnchor.sslContextForDer(certificateDer).socketFactory,
-                    CertificateTrustAnchor.trustManagerForDer(certificateDer),
-                )
+                val trust = if (tunnelBaseUrl == null) CertificateTrustAnchor.trustManagerForDer(certificateDer)
+                else CertificateTrustAnchor.trustManagerForExactDer(certificateDer)
+                builder.sslSocketFactory(CertificateTrustAnchor.sslContext(trust).socketFactory, trust)
             }
         }
         .build()
-    private var webSocket: WebSocket? = null
+    @Volatile private var webSocket: WebSocket? = null
+
+    private fun checkedBaseUrl(baseUrl: String): String {
+        if (tunnelBaseUrl != null && baseUrl != tunnelBaseUrl) throw InvalidPairingPayloadException()
+        return baseUrl
+    }
 
     suspend fun checkHealth(baseUrl: String): GatewayHealth {
         val request = Request.Builder()
-            .url(baseUrl.endpoint("mobile/health"))
+            .url(checkedBaseUrl(baseUrl).endpoint("mobile/health"))
             .get()
             .header("X-App-Version", BuildConfig.VERSION_NAME)
             .build()
@@ -65,7 +71,7 @@ class MobileGatewayClient(
             .toString()
             .toRequestBody(JSON)
         val request = Request.Builder()
-            .url(payload.baseUrl.endpoint("mobile/pair/claim"))
+            .url(checkedBaseUrl(payload.baseUrl).endpoint("mobile/pair/claim"))
             .post(body)
             .header("X-App-Version", BuildConfig.VERSION_NAME)
             .build()
@@ -77,14 +83,13 @@ class MobileGatewayClient(
     }
 
     fun connect(baseUrl: String, deviceToken: String, relayRoom: String? = null): Flow<GatewayEvent> = callbackFlow {
-        val path = relayRoom
-            ?.trim()
-            ?.trim('/')
-            ?.takeIf { it.isNotBlank() }
-            ?.let { "ws/broadcast/$it" }
-            ?: "mobile/ws"
+        val room = relayRoom?.trim()?.trim('/')?.takeIf { it.isNotBlank() }
+        if (room != null && (tunnelBaseUrl != null || room.startsWith(PUBLIC_RELAY_PREFIX))) {
+            throw InvalidPairingPayloadException()
+        }
+        val path = room?.let { "ws/broadcast/$it" } ?: "mobile/ws"
         val request = Request.Builder()
-            .url(baseUrl.wsEndpoint(path))
+            .url(checkedBaseUrl(baseUrl).wsEndpoint(path))
             .header("Authorization", "Bearer $deviceToken")
             .header("X-App-Version", BuildConfig.VERSION_NAME)
             .build()
@@ -104,7 +109,8 @@ class MobileGatewayClient(
             }
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                trySend(GatewayEvent.ConnectionFailed(t.message ?: "WebSocket failed", response?.code))
+                val message = if (tunnelBaseUrl == null) t.message ?: "WebSocket failed" else ""
+                trySend(GatewayEvent.ConnectionFailed(message, response?.code))
                 close()
             }
 
@@ -141,6 +147,19 @@ class MobileGatewayClient(
         fun default(): MobileGatewayClient = MobileGatewayClient()
 
         fun pinnedTo(certificateDer: String?): MobileGatewayClient = MobileGatewayClient(certificateDer = certificateDer)
+
+        internal fun through(tunnel: PublicRelayTunnel, certificateDer: String): MobileGatewayClient = MobileGatewayClient(
+            httpClient = OkHttpClient.Builder()
+                .proxy(Proxy.NO_PROXY)
+                .socketFactory(tunnel.socketFactory)
+                .retryOnConnectionFailure(false)
+                .connectTimeout(PUBLIC_TLS_TIMEOUT_MILLIS.toLong(), TimeUnit.MILLISECONDS)
+                .readTimeout(PUBLIC_TLS_TIMEOUT_MILLIS.toLong(), TimeUnit.MILLISECONDS)
+                .pingInterval(5, TimeUnit.SECONDS)
+                .build(),
+            certificateDer = certificateDer,
+            tunnelBaseUrl = tunnel.baseUrl,
+        )
     }
 }
 
@@ -161,13 +180,14 @@ private fun parseGatewayHealth(
     )
 }
 
+internal class GatewayHttpException(val statusCode: Int) : IOException("HTTP $statusCode")
+
 private fun Response.requireBody(): String {
-    val text = body?.string().orEmpty()
     if (!isSuccessful) {
         // Remote error bodies may echo submitted tokens. Keep only the status code.
-        throw IOException("HTTP $code")
+        throw GatewayHttpException(code)
     }
-    return text
+    return body?.string().orEmpty()
 }
 
 private fun String.endpoint(path: String): String {

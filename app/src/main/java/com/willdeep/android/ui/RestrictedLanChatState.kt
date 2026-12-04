@@ -9,6 +9,36 @@ public enum class LanCreateNotice {
     Waiting, Accepted, Unknown, Rejected, Unavailable, StorageFailed,
 }
 
+data class MuseTermControlState(
+    val isEnabled: Boolean = false,
+    val hasHostSnapshot: Boolean = false,
+    val openAfterPairing: Boolean = false,
+    val initialSessionId: String? = null,
+)
+
+internal val MobileGatewayUiState.isMuseTermControl: Boolean
+    get() = isRestrictedLan && museTermControl.isEnabled
+
+internal val MobileGatewayUiState.isAwaitingPublicHostSnapshot: Boolean
+    get() = isPaired && isPublicRelay && !museTermControl.hasHostSnapshot
+
+internal fun MobileGatewayUiState.withSelectedGatewayHost(
+    hostId: String?,
+    openControlAfterPairing: Boolean = false,
+): MobileGatewayUiState = copy(
+    selectedMacId = hostId,
+    isPairingPublicRelay = false,
+    museTermControl = MuseTermControlState(openAfterPairing = openControlAfterPairing),
+)
+
+internal fun MobileGatewayUiState.isCurrentGatewayHost(hostId: String): Boolean =
+    isPaired && selectedMacId == hostId
+
+internal fun MobileGatewayUiState.consumeInitialControlSession(hostId: String, sessionId: String): MobileGatewayUiState =
+    if (isCurrentGatewayHost(hostId) && museTermControl.initialSessionId == sessionId) {
+        copy(museTermControl = museTermControl.copy(initialSessionId = null))
+    } else this
+
 internal fun MobileGatewayUiState.applyLanSnapshot(event: GatewayEvent.Snapshot): MobileGatewayUiState {
     val sessionIds = event.sessions.mapTo(mutableSetOf()) { it.id }
     val activeId = event.activeSessionId?.takeIf(sessionIds::contains)
@@ -24,9 +54,17 @@ internal fun MobileGatewayUiState.applyLanSnapshot(event: GatewayEvent.Snapshot)
         if (id != null) histories[id] = messages.takeLast(LAN_HISTORY_LIMIT)
     }
     if (activeId != null && activeId !in groupedMessages) histories[activeId] = emptyList()
+    val isControl = event.isRestrictedLan && event.isMuseTermControl
+    val initialSessionId = if (museTermControl.openAfterPairing) activeId else museTermControl.initialSessionId
     return copy(
         status = ConnectionStatus.Connected,
         isRestrictedLan = true,
+        museTermControl = MuseTermControlState(
+            isEnabled = isControl,
+            hasHostSnapshot = true,
+            openAfterPairing = museTermControl.openAfterPairing && !isControl,
+            initialSessionId = initialSessionId?.takeIf { isControl && it in sessionIds },
+        ),
         canCreate = event.canCreate,
         canSend = selectedId != null && selectedId == activeId && pendingId == null && event.canSend,
         lanActiveSessionId = activeId,

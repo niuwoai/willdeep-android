@@ -63,7 +63,11 @@ fun ConnectionDiagnosticsScreen(
     val usesTailscale = state.baseUrl.isTailscaleEndpoint()
     val tailscaleAvailable = usesTailscale || state.fallbackBaseUrls.any { it.isTailscaleEndpoint() }
     val routeText = stringResource(
-        if (usesTailscale) R.string.diagnostics_route_tailscale else R.string.diagnostics_route_lan,
+        when {
+            state.isPublicRelay -> R.string.diagnostics_route_public
+            usesTailscale -> R.string.diagnostics_route_tailscale
+            else -> R.string.diagnostics_route_lan
+        },
     )
     val desktopStateText = when {
         responseHealthy -> stringResource(R.string.diagnostics_mac_message_healthy)
@@ -130,7 +134,7 @@ fun ConnectionDiagnosticsScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    DiagnosticComputerIcon(healthy = responseHealthy, platform = selectedMac?.computerPlatform.orEmpty())
+                    DiagnosticComputerIcon(healthy = responseHealthy, platform = selectedMac?.computerPlatform.orEmpty(), isMuseTerm = selectedMac?.isMuseTerm == true)
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
                             selectedMac?.name ?: state.desktopName,
@@ -257,7 +261,7 @@ fun ConnectionDiagnosticsScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
-                            DiagnosticComputerIcon(healthy = mac.id == state.selectedMacId && responseHealthy, platform = mac.computerPlatform)
+                            DiagnosticComputerIcon(healthy = mac.id == state.selectedMacId && responseHealthy, platform = mac.computerPlatform, isMuseTerm = mac.isMuseTerm)
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(mac.name)
                                 Text(
@@ -403,7 +407,7 @@ private fun FlowNode(label: String, healthy: Boolean) {
 }
 
 @Composable
-private fun DiagnosticComputerIcon(healthy: Boolean, platform: String = "") {
+private fun DiagnosticComputerIcon(healthy: Boolean, platform: String = "", isMuseTerm: Boolean = false) {
     val color = if (healthy) Color(0xFF2F9E44) else MaterialTheme.colorScheme.outline
     Box(
         modifier = Modifier
@@ -412,7 +416,7 @@ private fun DiagnosticComputerIcon(healthy: Boolean, platform: String = "") {
         contentAlignment = Alignment.Center,
     ) {
         Icon(
-            painter = painterResource(remoteComputerIcon(platform)),
+            painter = painterResource(remoteComputerIcon(platform, isMuseTerm)),
             contentDescription = null,
             tint = color,
             modifier = Modifier.size(21.dp),

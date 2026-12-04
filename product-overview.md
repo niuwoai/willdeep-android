@@ -1,8 +1,26 @@
 # Product Overview
 
-> Last updated: 2026-12-02 | Current version: v1.27.0-rc1
+> Last updated: 2026-12-05 | Current version: v1.29.0-rc1 (build 131)
+
+## MuseTerm Control
+
+- A MuseTerm host can present a dedicated chat space by setting both `museterm_lan` and `museterm_control` to `true` in its restricted snapshot. The space shows the paired computer and its granted chats. The conversation uses the existing text composer and host-granted permissions.
+- After QR pairing, the phone opens the host-selected chat once when it appears in the first control snapshot. Users can return to the chat list and request new chats when the host grants `can_create`. Reconnecting or selecting a saved computer keeps navigation under the user's control.
+- `MTR1:` shows connection and chat preparation status until the first host snapshot. Older MuseTerm hosts use the existing restricted view. Ordinary WillDeep pairings retain the existing workspace experience.
+- The control space uses the native Material 3 colors and type scale, the same computer picker, a single chat list, and English and Simplified Chinese resources. While a host prepares a chat the phone shows progress, with a reconnect action if the connection ends.
+
+## Internet pairing (MTR1)
+
+- A `MTR1:` QR carries a relay room, route token, one-time claim token, the inner gateway certificate SHA-256 and an expiry. The route always uses the fixed `https://j.niuwoai.com/ws/broadcast/<room>` endpoint; a custom relay origin is never accepted.
+- Each inner HTTPS/WebSocket connection gets its own private `127.0.0.1` tunnel socket. The tunnel listens only for sockets it issued, relays the shared `museterm.pilot-tls.v1` frames through the existing WSS, and rejects replayed, skipped, oversized or misrouted frames. Outer TLS uses the platform trust store with redirects disabled.
+- Inside the tunnel the phone first verifies the gateway certificate against the QR digest, then reuses that DER as the sole pin for the health, claim and WebSocket calls while still checking the `127.0.0.1` hostname. The relay only sees Base64 TLS records.
+- Route, device token and pinned certificate are stored in encrypted preferences, separate from LAN and legacy relay credentials. Reconnect opens a new tunnel and pipe; disconnect, switching hosts, revocation and app teardown release them.
+- Public pairings keep the restricted-chat rules: read-only until the Mac grants `can_send`/`can_create`, no automatic resend, and revocation removes only that host.
+- Protocol and verification details: [docs/PUBLIC_RELAY_PAIRING.md](docs/PUBLIC_RELAY_PAIRING.md). Not yet verified against the live relay, a real gateway through the tunnel, or a device.
 
 ## Same-network MuseTerm continuation (LAN)
+
+- MuseTerm's default pairing QR uses `MTL2:` Base45 carrying the private IPv4, port, expiry, raw claim token and the DER's SHA-256. The phone verifies the gateway's certificate during the TLS handshake against the digest from the QR. The health and claim requests pin that certificate and still verify the hostname. The older `MTL1:` and JSON codes still work. Pairing-code expiry is decided by the gateway's health and claim responses, not the phone clock.
 
 - Scan a MuseTerm LAN pairing QR that carries a base64 DER `certificate_der`. That certificate becomes the sole trust anchor for the pairing and is stored in encrypted credentials; OkHttp keeps hostname verification and still refuses HTTP/SSL redirects.
 - LAN-pinned pairings reject relay and fallback fields/endpoints. The phone connects only to the scanned `base_url`, so a captive or redirected network cannot move the session elsewhere.

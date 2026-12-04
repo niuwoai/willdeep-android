@@ -25,6 +25,7 @@ import com.willdeep.android.mobile.MAX_COMPUTER_ALIAS_LENGTH
 
 @Composable
 internal fun remoteComputerIdentityText(computer: RemoteMacSummary): String {
+    if (computer.isMuseTerm) return stringResource(R.string.remote_computer_museterm)
     return stringResource(
         R.string.remote_computer_identity,
         computerPlatformLabel(computer.computerPlatform),
@@ -69,13 +70,15 @@ internal fun RemoteComputerIdentityDialog(
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
-                Text(stringResource(R.string.remote_computer_platform))
-                COMPUTER_PLATFORMS.forEach { option ->
-                    FilterChip(
-                        selected = platform == option,
-                        onClick = { platform = option },
-                        label = { Text(computerPlatformLabel(option)) },
-                    )
+                if (!computer.isMuseTerm) {
+                    Text(stringResource(R.string.remote_computer_platform))
+                    COMPUTER_PLATFORMS.forEach { option ->
+                        FilterChip(
+                            selected = platform == option,
+                            onClick = { platform = option },
+                            label = { Text(computerPlatformLabel(option)) },
+                        )
+                    }
                 }
             }
         },

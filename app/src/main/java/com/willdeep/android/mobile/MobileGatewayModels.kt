@@ -30,11 +30,20 @@ data class PairingPayload(
     val relayRoom: String? = null,
     val relayToken: String? = null,
     val certificateDer: String? = null,
+    val certificateSha256: String? = null,
+    val publicRelay: PublicRelayRoute? = null,
 ) {
     fun isExpired(now: Instant = Instant.now()): Boolean {
         val expiry = expiresAt.takeIf { it.isNotBlank() }?.let(Instant::parse) ?: return false
         return !expiry.isAfter(now)
     }
+
+    /** A short-code LAN payload carries only the certificate digest and fetches the DER before pairing. */
+    fun requiresCertificateFetch(): Boolean = certificateSha256 != null && certificateDer == null
+
+    /** Pinned MuseTerm LAN codes are admitted by the gateway's monotonic clock. */
+    fun isExpiredBeforeContact(now: Instant = Instant.now()): Boolean =
+        !hasCertificateAnchor() && !requiresCertificateFetch() && isExpired(now)
 
     fun hasCompatibleProtocol(): Boolean {
         return protocolVersion == MOBILE_GATEWAY_PROTOCOL_VERSION
@@ -46,15 +55,23 @@ data class PairingPayload(
             !relayToken.isNullOrBlank()
     }
 
-    /** A LAN gateway pins its self-signed certificate by scanning its DER as the trust anchor. */
+    /** A LAN gateway pins its self-signed certificate by hash or by a scanned DER trust anchor. */
     fun hasCertificateAnchor(): Boolean = !certificateDer.isNullOrBlank()
+
+    fun isLanPinned(): Boolean = hasCertificateAnchor() || requiresCertificateFetch()
 
     companion object {
         fun parse(raw: String): PairingPayload {
             try {
+                val trimmed = raw.trim()
+                if (trimmed.startsWith(PublicRelayPairing.PREFIX)) {
+                    return PublicRelayPairing.decode(trimmed.removePrefix(PublicRelayPairing.PREFIX))
+                }
                 val json = JSONObject(extractPairingPayloadJSON(raw))
+                if (json.has("public_relay")) throw InvalidPairingPayloadException()
                 val relayBaseUrl = normalizedOptionalBaseUrl(json.optString("relay_base_url"))
                 val relayRoom = json.optString("relay_room").trim().trim('/')
+                if (relayRoom.startsWith(PUBLIC_RELAY_PREFIX)) throw InvalidPairingPayloadException()
                 val relayToken = json.optString("relay_token").trim()
                 val hasAnyRelayField = relayBaseUrl != null || relayRoom.isNotBlank() || relayToken.isNotBlank()
                 if (hasAnyRelayField && (relayBaseUrl == null || relayRoom.isBlank() || relayToken.isBlank())) {
@@ -80,10 +97,15 @@ data class PairingPayload(
                 val expiresAt = json.optString("expires_at").trim()
                     .ifBlank { if (hasAnyRelayField) DEFAULT_PAIRING_EXPIRES_AT else "" }
                 val certificateDer = json.optString("certificate_der").trim().takeIf { it.isNotBlank() }
+                val certificateSha256 = json.optString("certificate_sha256").trim().takeIf { it.isNotBlank() }
+                if (json.has("certificate_sha256") && !raw.trim().startsWith(CompactLanPairing.PREFIX_V2)) {
+                    throw InvalidPairingPayloadException()
+                }
                 if (certificateDer != null) {
                     // Reject bytes that are not a parseable X.509 certificate before any network I/O.
                     CertificateTrustAnchor.identityForDer(certificateDer)
                 }
+                val lanPinned = certificateDer != null || certificateSha256 != null
                 if (
                     baseUrl.isBlank() ||
                     pairingToken.isBlank() ||
@@ -95,10 +117,10 @@ data class PairingPayload(
                 }
                 // 受限局域网网关（MuseTerm mobile-lan）禁用中继与回退：认证书锚点时，
                 // 任何 relay / fallback 字段都是伪造或多余，直接拒绝。
-                if (certificateDer != null && hasAnyRelayField) {
+                if (lanPinned && hasAnyRelayField) {
                     throw InvalidPairingPayloadException()
                 }
-                val fallbackBaseUrls = if (certificateDer != null) {
+                val fallbackBaseUrls = if (lanPinned) {
                     // LAN-pinned pairing must not fall back to any other endpoint or hint.
                     if (json.has("fallback_base_urls") || baseUrlRaw.toHttpUrlOrNull()?.fragment != null) {
                         throw InvalidPairingPayloadException()
@@ -125,6 +147,7 @@ data class PairingPayload(
                     relayRoom = relayRoom.ifBlank { null },
                     relayToken = relayToken.ifBlank { null },
                     certificateDer = certificateDer,
+                    certificateSha256 = certificateSha256,
                 )
             } catch (error: InvalidPairingPayloadException) {
                 throw error
@@ -138,6 +161,9 @@ data class PairingPayload(
 internal fun extractPairingPayloadJSON(raw: String): String {
     val trimmed = raw.trim()
     if (trimmed.startsWith("{")) return trimmed
+    if (trimmed.startsWith(CompactLanPairing.PREFIX_V1) || trimmed.startsWith(CompactLanPairing.PREFIX_V2)) {
+        return CompactLanPairing.decodeJson(trimmed)
+    }
     val params = pairingParams(trimmed)
     pairingPayloadParam(params)?.let { encoded ->
         val decoded = encoded.trim()
@@ -492,6 +518,7 @@ sealed interface GatewayEvent {
         val isRestrictedLan: Boolean = false,
         val canSend: Boolean = false,
         val canCreate: Boolean = false,
+        val isMuseTermControl: Boolean = false,
     ) : GatewayEvent
 
     data class SessionCreated(val requestId: String, val sessionId: String) : GatewayEvent
@@ -570,6 +597,7 @@ fun parseGatewayEvent(raw: String): GatewayEvent {
             isRestrictedLan = payload.optBoolean("museterm_lan", false),
             canSend = payload.optBoolean("can_send", false),
             canCreate = payload.optBoolean("can_create", false),
+            isMuseTermControl = payload.opt("museterm_lan") == true && payload.opt("museterm_control") == true,
         )
         "session.upsert" -> GatewayEvent.SessionUpsert(payload.getJSONObject("session").toSession(), id)
         "ack" -> payload.toAckEvent(id, sessionId)

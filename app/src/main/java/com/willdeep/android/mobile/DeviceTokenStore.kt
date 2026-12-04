@@ -32,12 +32,18 @@ data class StoredGatewayCredential(
     val lastDesktopResponseAtEpochMillis: Long = 0L,
     val alias: String = "",
     val computerPlatform: String = "",
+    val publicRelay: PublicRelayRoute? = null,
 ) {
     val displayName: String get() = alias.ifBlank { desktopName }
-    val isRestrictedLan: Boolean get() = !certificateDer.isNullOrBlank()
+    val isRestrictedLan: Boolean get() = publicRelay != null || !certificateDer.isNullOrBlank()
+    // This affects only the picker identity. The authenticated snapshot still decides control scope.
+    val isMuseTermConnection: Boolean
+        get() = publicRelay != null || (desktopName == "MuseTerm" && !certificateDer.isNullOrBlank())
 
     val id: String
-        get() = if (!certificateDer.isNullOrBlank()) {
+        get() = if (publicRelay != null) {
+            stableGatewayCredentialId(null, "museterm-public:${publicRelay.room}")
+        } else if (!certificateDer.isNullOrBlank()) {
             // A LAN host is uniquely identified by its scanned certificate trust anchor.
             try {
                 CertificateTrustAnchor.identityForDer(certificateDer)
@@ -50,7 +56,8 @@ data class StoredGatewayCredential(
         }
 
     fun connectionBaseUrls(): List<String> {
-        // LAN-pinned pairings never fall back; relay pairings connect their relay endpoint.
+        // A public relay obtains its loopback endpoint from an active tunnel only.
+        if (publicRelay != null || relayRoom?.startsWith(PUBLIC_RELAY_PREFIX) == true) return emptyList()
         return if (isRestrictedLan) {
             connectionBaseUrls(baseUrl, emptyList())
         } else {
@@ -255,6 +262,11 @@ internal fun encodeStoredGatewayCredentials(credentials: List<StoredGatewayCrede
                     .put("relay_room", credential.relayRoom.orEmpty())
                     .put("certificate_der", credential.certificateDer.orEmpty())
                     .put("last_desktop_response_at", credential.lastDesktopResponseAtEpochMillis)
+                    .apply {
+                        credential.publicRelay?.let { route ->
+                            put("public_relay", JSONObject().put("room", route.room).put("token", route.token))
+                        }
+                    },
             )
         }
     }.toString()
@@ -268,13 +280,23 @@ internal fun decodeStoredGatewayCredentials(raw: String): List<StoredGatewayCred
                 val json = array.optJSONObject(index) ?: continue
                 val baseUrl = json.optString("base_url").trim()
                 val deviceToken = json.optString("device_token").trim()
-                if (baseUrl.isBlank() || deviceToken.isBlank()) continue
+                val relayRoom = json.optString("relay_room").takeIf { it.isNotBlank() }
+                val certificateDer = json.optString("certificate_der").takeIf { it.isNotBlank() }
+                val fallbackBaseUrls = decodeFallbackBaseUrls(json.optJSONArray("fallback_base_urls")?.toString())
+                if (deviceToken.isBlank()) continue
+                val publicRelay = if (json.has("public_relay")) {
+                    val route = json.optJSONObject("public_relay") ?: continue
+                    if (baseUrl.isNotEmpty() || relayRoom != null || fallbackBaseUrls.isNotEmpty() || certificateDer == null) continue
+                    if (runCatching { CertificateTrustAnchor.identityForDer(certificateDer) }.isFailure) continue
+                    PublicRelayRoute.parse(route.optString("room"), route.optString("token")) ?: continue
+                } else {
+                    if (baseUrl.isBlank()) continue
+                    null
+                }
                 add(
                     StoredGatewayCredential(
                         baseUrl = baseUrl,
-                        fallbackBaseUrls = decodeFallbackBaseUrls(
-                            json.optJSONArray("fallback_base_urls")?.toString(),
-                        ),
+                        fallbackBaseUrls = fallbackBaseUrls,
                         deviceToken = deviceToken,
                         desktopName = json.optString("desktop_name", "WillDeep Mac"),
                         alias = json.optString("alias"),
@@ -284,8 +306,9 @@ internal fun decodeStoredGatewayCredentials(raw: String): List<StoredGatewayCred
                             "protocol_version",
                             MOBILE_GATEWAY_PROTOCOL_VERSION,
                         ),
-                        relayRoom = json.optString("relay_room").takeIf { it.isNotBlank() },
-                        certificateDer = json.optString("certificate_der").takeIf { it.isNotBlank() },
+                        relayRoom = relayRoom,
+                        certificateDer = certificateDer,
+                        publicRelay = publicRelay,
                         lastDesktopResponseAtEpochMillis = json.optLong(
                             "last_desktop_response_at",
                             0L,
