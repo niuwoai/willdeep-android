@@ -1,7 +1,7 @@
 # Public internet pairing (`MTR1:`)
 
 > Status: implemented, not deployed. Android 1.29.0-rc1 (build 131). Shared protocol decision:
-> `museterm/.scratch/museterm-lan-pairing-qr/docs/decisions/2026-12-04-mobile-internet-access.md`.
+> [MuseTerm internet access design](https://github.com/niuwoai/museterm/blob/develop/docs/decisions/2026-12-04-mobile-internet-access.md).
 
 ## Pairing code
 
