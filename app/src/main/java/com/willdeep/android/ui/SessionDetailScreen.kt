@@ -89,8 +89,12 @@ fun SessionDetailScreen(
 ) {
     val activeSession: GatewaySession? = state.sessions.firstOrNull { it.id == state.selectedSessionId }
     val isControl = state.isMuseTermControl
+    val isMuseTermTab = activeSession?.isTerminalTab == true ||
+        (isControl && state.museTermControl.tabsDirectory.isSupported)
     val titleText = if (isControl) {
-        activeSession?.title?.takeIf(String::isNotBlank) ?: stringResource(R.string.museterm_untitled_chat)
+        activeSession?.title?.takeIf(String::isNotBlank) ?: stringResource(
+            if (isMuseTermTab) R.string.museterm_tab_untitled else R.string.museterm_untitled_chat,
+        )
     } else {
         activeSession?.title?.ifBlank {
             activeSession.projectName?.ifBlank { null }
@@ -98,7 +102,7 @@ fun SessionDetailScreen(
         } ?: stringResource(R.string.session_detail_title)
     }
     val subtitleText = if (isControl) {
-        stringResource(R.string.museterm_control_title)
+        activeSession?.museTermProcessSummary() ?: stringResource(R.string.museterm_control_title)
     } else {
         activeSession?.projectName?.ifBlank { null } ?: activeSession?.workspaceName?.ifBlank { null }
     }
@@ -205,6 +209,7 @@ fun SessionDetailScreen(
             if (selectedTab == SessionDetailTab.Conversation) {
                 MessageInputBar(
                 state = scopedState,
+                activeSession = activeSession,
                 isResponding = isResponding,
                 onMessageChange = viewModel::updateMessage,
                 onSend = viewModel::sendMessage,
@@ -235,11 +240,19 @@ fun SessionDetailScreen(
                 .fillMaxSize()
                 .padding(padding),
         ) {
-            SessionDetailTabs(
-                tabs = visibleTabs,
-                selected = selectedTab,
-                onSelected = { selectedTab = it },
-            )
+            if (isControl && activeSession != null) {
+                MuseTermTabProcessBanner(
+                    session = activeSession,
+                    isTerminalTab = isMuseTermTab,
+                    supportsTerminalControl = state.museTermControl.supportsTerminalControl,
+                )
+            } else if (visibleTabs.size > 1) {
+                SessionDetailTabs(
+                    tabs = visibleTabs,
+                    selected = selectedTab,
+                    onSelected = { selectedTab = it },
+                )
+            }
             when (selectedTab) {
                 SessionDetailTab.Conversation -> LazyColumn(
                     state = listState,
@@ -252,12 +265,24 @@ fun SessionDetailScreen(
                             SessionActivitySummary(
                                 responding = isResponding,
                                 actionCount = scopedState.pendingTools.size + scopedState.patchProposals.size,
+                                respondingText = if (isControl) {
+                                    stringResource(R.string.museterm_tab_responding_hint)
+                                } else {
+                                    stringResource(R.string.session_detail_activity_running)
+                                },
                             )
                         }
                     }
                     if (conversationMessages.isEmpty()) {
                         item {
-                            EmptyDetailState(R.string.conversation_empty)
+                            if (isControl && isMuseTermTab) {
+                                val emptyText = activeSession?.agentKind?.let { kind ->
+                                    stringResource(R.string.museterm_tab_empty_agent_hint, museTermAgentName(kind))
+                                } ?: stringResource(R.string.museterm_tab_empty_shell_hint)
+                                EmptyDetailStateText(emptyText)
+                            } else {
+                                EmptyDetailState(R.string.conversation_empty)
+                            }
                         }
                     } else {
                         items(visibleConversationMessages, key = { it.id }) { message ->
@@ -358,7 +383,75 @@ private fun SessionDetailTabs(
 }
 
 @Composable
-private fun SessionActivitySummary(responding: Boolean, actionCount: Int) {
+private fun MuseTermTabProcessBanner(
+    session: GatewaySession,
+    isTerminalTab: Boolean,
+    supportsTerminalControl: Boolean,
+) {
+    val processSummary = session.museTermProcessSummary()
+        ?: if (isTerminalTab) stringResource(R.string.museterm_tab_process_shell) else null
+    if (processSummary == null) return
+    val statusColor = session.museTermStatusColor()
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 6.dp),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(9.dp)
+                    .clip(CircleShape)
+                    .background(statusColor),
+            )
+            Text(
+                text = stringResource(R.string.museterm_tab_process_label, processSummary),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            if (isTerminalTab) {
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = if (supportsTerminalControl) {
+                        Color(0xFF2F9E44).copy(alpha = 0.14f)
+                    } else {
+                        MaterialTheme.colorScheme.surfaceVariant
+                    },
+                ) {
+                    Text(
+                        text = stringResource(
+                            if (supportsTerminalControl) R.string.museterm_tab_control_enabled
+                            else R.string.museterm_tab_control_read_only,
+                        ),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (supportsTerminalControl) {
+                            Color(0xFF2F9E44)
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SessionActivitySummary(
+    responding: Boolean,
+    actionCount: Int,
+    respondingText: String = stringResource(R.string.session_detail_activity_running),
+) {
     Surface(
         shape = RoundedCornerShape(14.dp),
         color = Color(0xFFF3F6EF),
@@ -376,7 +469,7 @@ private fun SessionActivitySummary(responding: Boolean, actionCount: Int) {
             )
             Text(
                 text = if (responding) {
-                    stringResource(R.string.session_detail_activity_running)
+                    respondingText
                 } else {
                     stringResource(R.string.session_detail_activity_actions, actionCount)
                 },
@@ -389,13 +482,18 @@ private fun SessionActivitySummary(responding: Boolean, actionCount: Int) {
 
 @Composable
 private fun EmptyDetailState(textResource: Int) {
+    EmptyDetailStateText(stringResource(textResource))
+}
+
+@Composable
+private fun EmptyDetailStateText(text: String) {
     Surface(
         color = MaterialTheme.colorScheme.surfaceVariant,
         shape = MaterialTheme.shapes.small,
         modifier = Modifier.fillMaxWidth(),
     ) {
         Text(
-            text = stringResource(textResource),
+            text = text,
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.secondary,
             modifier = Modifier.padding(14.dp),
@@ -412,6 +510,7 @@ private fun SessionDetailTab.labelResource(): Int = when (this) {
 @Composable
 private fun MessageInputBar(
     state: MobileGatewayUiState,
+    activeSession: GatewaySession?,
     isResponding: Boolean,
     onMessageChange: (String) -> Unit,
     onSend: () -> Unit,
@@ -444,15 +543,24 @@ private fun MessageInputBar(
     } else {
         isConnected && (state.messageText.isNotBlank() || state.attachments.isNotEmpty())
     }
+    val isMuseTermTab = activeSession?.isTerminalTab == true ||
+        (state.isMuseTermControl && state.museTermControl.tabsDirectory.isSupported)
     val placeholder = when {
         state.status == ConnectionStatus.AwaitingDesktop -> {
             stringResource(R.string.composer_placeholder_waiting_mac)
         }
         !isConnected -> stringResource(R.string.composer_placeholder_offline)
-        state.isRestrictedLan && state.pendingSessionSelectionId != null -> stringResource(R.string.lan_select_waiting)
+        state.isRestrictedLan && state.pendingSessionSelectionId != null -> {
+            stringResource(if (state.isMuseTermControl) R.string.museterm_select_waiting else R.string.lan_select_waiting)
+        }
         state.isRestrictedLan && !state.canSend -> stringResource(R.string.lan_read_only_hint)
         state.pendingSend?.sessionId == state.selectedSessionId && state.pendingSend != null -> {
             stringResource(R.string.lan_send_waiting)
+        }
+        state.isMuseTermControl && isMuseTermTab -> {
+            activeSession?.agentKind?.let { kind ->
+                stringResource(R.string.museterm_tab_composer_placeholder_agent, museTermAgentName(kind))
+            } ?: stringResource(R.string.museterm_tab_composer_placeholder_shell)
         }
         isResponding && !state.isRestrictedLan -> stringResource(R.string.composer_placeholder_queue)
         else -> stringResource(R.string.composer_placeholder)
@@ -525,7 +633,10 @@ private fun MessageInputBar(
                     )
                     Spacer(Modifier.width(8.dp))
                     Text(
-                        text = stringResource(R.string.composer_responding_hint),
+                        text = stringResource(
+                            if (state.isMuseTermControl) R.string.museterm_tab_responding_hint
+                            else R.string.composer_responding_hint,
+                        ),
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.secondary,
                         modifier = Modifier.weight(1f),

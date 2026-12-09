@@ -173,14 +173,20 @@ class MuseTermTabsDirectoryTest {
         assertEquals(MuseTermAgentActivity.Working, tab.agentActivity)
 
         val snap = parseGatewayEvent(
-            """{"type":"state.snapshot","payload":{"museterm_lan":true,"museterm_control":true,"museterm_terminal_tabs":true,"can_create":true,"sessions":[{"id":"tab-1","title":"museterm","is_active":true,"is_responding":true,"is_terminal_tab":true,"tab_state":"running","agent_kind":"agy","agent_activity":"working"}]}}""",
+            """{"type":"state.snapshot","payload":{"museterm_lan":true,"museterm_control":true,"museterm_terminal_tabs":true,"museterm_terminal_control":true,"can_create":true,"sessions":[{"id":"tab-1","title":"museterm","is_active":true,"is_responding":true,"is_terminal_tab":true,"tab_state":"running","agent_kind":"agy","agent_activity":"working"}]}}""",
         ) as GatewayEvent.Snapshot
+        assertTrue(snap.supportsTerminalControl)
         val session = snap.sessions.single()
         assertTrue(session.isTerminalTab)
         assertEquals(MuseTermTabState.Running, session.tabState)
         assertEquals(MuseTermAgentKind.Agy, session.agentKind)
         assertEquals(MuseTermAgentActivity.Working, session.agentActivity)
         assertTrue(session.isResponding)
+
+        val applied = MobileGatewayUiState(isPaired = true, selectedMacId = "mac-a").applyLanSnapshot(snap)
+        assertTrue(applied.museTermControl.supportsTerminalControl)
+        assertNull(applied.museTermControl.initialSessionId)
+        assertEquals(TAB_CREATE_REPLY_TIMEOUT_MILLIS, lanCreateReplyTimeoutMillis(applied))
     }
 
     private fun snapshot(capability: String): GatewayEvent.Snapshot = parseGatewayEvent(

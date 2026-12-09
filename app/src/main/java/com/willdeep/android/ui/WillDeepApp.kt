@@ -73,8 +73,6 @@ import com.willdeep.android.mobile.PatchProposal
 import com.willdeep.android.mobile.PendingToolApproval
 import org.json.JSONObject
 
-private const val MUSETERM_TABS_SCREEN = "museterm_tabs"
-
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun WillDeepApp(
@@ -89,20 +87,11 @@ fun WillDeepApp(
     val state by viewModel.state.collectAsState()
     val lifecycleOwner = LocalLifecycleOwner.current
     var screen by rememberSaveable { mutableStateOf("home") }
-    var tabsHostId by rememberSaveable { mutableStateOf<String?>(null) }
-    val tabsDirectory = state.museTermControl.tabsDirectory
 
     LaunchedEffect(state.selectedMacId, state.createdSessionId) {
         val createdSessionId = state.createdSessionId ?: return@LaunchedEffect
         screen = "session"
         viewModel.consumeLanCreatedSession(createdSessionId)
-    }
-    LaunchedEffect(state.selectedMacId, state.museTermControl.initialSessionId, screen) {
-        val hostId = state.selectedMacId ?: return@LaunchedEffect
-        val sessionId = state.museTermControl.initialSessionId ?: return@LaunchedEffect
-        if (screen == "home" && viewModel.consumeInitialControlSession(hostId, sessionId)) {
-            screen = "session"
-        }
     }
     val awaitingPublicHost = state.isPairingPublicRelay || state.isAwaitingPublicHostSnapshot
     val hideConversation = awaitingPublicHost ||
@@ -112,21 +101,13 @@ fun WillDeepApp(
     val visibleScreen = when (requestedScreen) {
         "session" -> if (hideConversation) "home" else requestedScreen
         "attention" -> if (hideAttention) "home" else requestedScreen
-        MUSETERM_TABS_SCREEN -> if (!awaitingPublicHost && tabsDirectory.isSupported &&
-            tabsHostId != null && tabsHostId == state.selectedMacId
-        ) requestedScreen else "home"
         else -> requestedScreen
     }
     LaunchedEffect(requestedScreen, visibleScreen) {
         if (requestedScreen != visibleScreen && screen == requestedScreen) screen = visibleScreen
     }
-    BackHandler(enabled = visibleScreen == MUSETERM_TABS_SCREEN || (state.isMuseTermControl && screen == "session")) {
+    BackHandler(enabled = state.isMuseTermControl && screen == "session") {
         screen = "home"
-    }
-    val tabsOnline = tabsDirectory.hasCurrentSnapshot && state.isTransportConnected &&
-        state.status == ConnectionStatus.Connected
-    LaunchedEffect(visibleScreen, tabsHostId, tabsOnline) {
-        if (visibleScreen == MUSETERM_TABS_SCREEN && tabsOnline) viewModel.refreshMuseTermTabs()
     }
 
     LaunchedEffect(sharedMessageVersion) {
@@ -186,18 +167,6 @@ fun WillDeepApp(
             onToolConfirmationChange = viewModel::updateToolConfirmation,
             onPatchDecision = viewModel::decidePatch,
         )
-        MUSETERM_TABS_SCREEN -> MuseTermTabsScreen(
-            directory = tabsDirectory,
-            isOnline = tabsOnline,
-            status = state.status,
-            onBack = { screen = "home" },
-            onConnect = viewModel::connect,
-            onRefresh = viewModel::refreshMuseTermTabs,
-            onCreate = viewModel::createMuseTermTab,
-            onSelectTab = { tabId ->
-                if (viewModel.selectSession(tabId)) screen = "session"
-            },
-        )
         "diagnostics" -> ConnectionDiagnosticsScreen(
             state = state,
             onBack = { screen = "home" },
@@ -231,10 +200,6 @@ fun WillDeepApp(
             },
             onOpenAttention = { screen = "attention" },
             onOpenDiagnostics = { screen = "diagnostics" },
-            onOpenMuseTermTabs = {
-                tabsHostId = state.selectedMacId
-                screen = MUSETERM_TABS_SCREEN
-            },
         )
     }
 }

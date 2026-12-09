@@ -76,21 +76,23 @@ class LanChatStateTest {
     }
 
     @Test
-    fun firstControlSnapshotOpensHostSelectedChatOnceThroughLaterSnapshotsAndReconnect() {
-        val event = snapshot(true, false, "s2", listOf(first, second)).copy(isMuseTermControl = true)
+    fun firstControlSnapshotStaysOnTabListAfterPairingAndReconnect() {
+        val event = snapshot(true, false, "s2", listOf(first, second)).copy(
+            isMuseTermControl = true,
+            supportsMuseTermTabs = true,
+            supportsTerminalControl = true,
+        )
         val paired = state().withSelectedGatewayHost("host", openControlAfterPairing = true).copy(isPublicRelay = true)
         val ready = paired.applyLanSnapshot(event)
         assertFalse(ready.isAwaitingPublicHostSnapshot)
         assertTrue(ready.museTermControl.isEnabled)
+        assertTrue(ready.museTermControl.supportsTerminalControl)
         assertEquals("s2", ready.selectedSessionId)
-        assertEquals("s2", ready.museTermControl.initialSessionId)
+        assertNull(ready.museTermControl.initialSessionId)
         assertTrue(ready.conversationMessages.isEmpty())
         assertTrue(ready.canCreate)
         assertFalse(ready.canSend)
-        val opened = ready.consumeInitialControlSession("host", "s2")
-        assertNull(opened.museTermControl.initialSessionId)
-        assertSame(opened, opened.consumeInitialControlSession("host", "s2"))
-        val refreshed = opened.applyLanSnapshot(event)
+        val refreshed = ready.applyLanSnapshot(event)
         assertNull(refreshed.museTermControl.initialSessionId)
         val reconnected = refreshed.copy(status = ConnectionStatus.Reconnecting)
             .applyLanSnapshot(event.copy(canSend = true))
@@ -98,31 +100,24 @@ class LanChatStateTest {
         assertNull(reconnected.museTermControl.initialSessionId)
         val legacy = reconnected.applyLanSnapshot(event.copy(isMuseTermControl = false))
         assertFalse(legacy.museTermControl.isEnabled)
+        assertFalse(legacy.museTermControl.supportsTerminalControl)
         assertFalse(legacy.isAwaitingPublicHostSnapshot)
     }
 
     @Test
-    fun controlSnapshotDoesNotAutoOpenWhenHostHasNotSelectedAGrantedSession() {
-        val event = snapshot(true, true, "unshared", listOf(first)).copy(isMuseTermControl = true)
-        val paired = state().withSelectedGatewayHost("host", openControlAfterPairing = true)
-        val initial = paired.applyLanSnapshot(event)
-        assertEquals("s1", initial.selectedSessionId)
-        assertNull(initial.museTermControl.initialSessionId)
-        assertFalse(initial.canSend)
-        val later = initial.applyLanSnapshot(event.copy(activeSessionId = "s1"))
-        assertTrue(later.canSend)
-        assertNull(later.museTermControl.initialSessionId)
-    }
-
-    @Test
     fun switchingCredentialsDropsControlModeAndRejectsOldHostEvents() {
-        val event = snapshot(true, true, "s1", listOf(first)).copy(isMuseTermControl = true)
+        val event = snapshot(true, true, "s1", listOf(first)).copy(
+            isMuseTermControl = true,
+            supportsTerminalControl = true,
+        )
         val oldHost = state().withSelectedGatewayHost("host", openControlAfterPairing = true)
             .applyLanSnapshot(event)
-        assertEquals("s1", oldHost.museTermControl.initialSessionId)
+        assertNull(oldHost.museTermControl.initialSessionId)
+        assertTrue(oldHost.museTermControl.supportsTerminalControl)
         val nextHost = oldHost.withSelectedGatewayHost("next").copy(isPublicRelay = true)
         assertTrue(nextHost.isAwaitingPublicHostSnapshot)
         assertFalse(nextHost.museTermControl.isEnabled)
+        assertFalse(nextHost.museTermControl.supportsTerminalControl)
         assertNull(nextHost.museTermControl.initialSessionId)
         assertFalse(nextHost.isCurrentGatewayHost("host"))
         assertTrue(nextHost.isCurrentGatewayHost("next"))

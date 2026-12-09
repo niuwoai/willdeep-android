@@ -1,6 +1,6 @@
 # WillDeep Android Mobile Gateway Requirements
 
-> Last updated: 2026-12-07 | Android version: v1.30.0-rc1 (build 133) | Protocol: mobile-gateway.v1
+> Last updated: 2026-12-09 | Android version: v1.30.0-rc2 (build 134) | Protocol: mobile-gateway.v1
 
 ## MuseTerm control space
 

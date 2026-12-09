@@ -14,6 +14,7 @@ data class MuseTermControlState(
     val hasHostSnapshot: Boolean = false,
     val openAfterPairing: Boolean = false,
     val initialSessionId: String? = null,
+    val supportsTerminalControl: Boolean = false,
     val tabsDirectory: MuseTermTabsDirectory = MuseTermTabsDirectory(),
 )
 
@@ -56,15 +57,15 @@ internal fun MobileGatewayUiState.applyLanSnapshot(event: GatewayEvent.Snapshot)
     }
     if (activeId != null && activeId !in groupedMessages) histories[activeId] = emptyList()
     val isControl = event.isRestrictedLan && event.isMuseTermControl
-    val initialSessionId = if (museTermControl.openAfterPairing) activeId else museTermControl.initialSessionId
     return copy(
         status = ConnectionStatus.Connected,
         isRestrictedLan = true,
         museTermControl = MuseTermControlState(
             isEnabled = isControl,
             hasHostSnapshot = true,
-            openAfterPairing = museTermControl.openAfterPairing && !isControl,
-            initialSessionId = initialSessionId?.takeIf { isControl && it in sessionIds },
+            openAfterPairing = false,
+            initialSessionId = null,
+            supportsTerminalControl = isControl && event.supportsTerminalControl,
             tabsDirectory = museTermControl.tabsDirectory.onSnapshot(isControl && event.supportsMuseTermTabs),
         ),
         canCreate = event.canCreate,

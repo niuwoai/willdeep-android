@@ -14,9 +14,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import com.willdeep.android.mobile.GatewaySession
 import com.willdeep.android.mobile.MuseTermAgentActivity
 import com.willdeep.android.mobile.MuseTermAgentKind
-import com.willdeep.android.mobile.MuseTermTab
 import com.willdeep.android.mobile.MuseTermTabState
-import com.willdeep.android.mobile.MuseTermTabsPayload
 import com.willdeep.android.mobile.PendingToolApproval
 import com.willdeep.android.ui.ConnectionStatus
 import com.willdeep.android.ui.HomeScreen
@@ -24,7 +22,6 @@ import com.willdeep.android.ui.MobileGatewayViewModel
 import com.willdeep.android.ui.MobileGatewayUiState
 import com.willdeep.android.ui.MuseTermControlState
 import com.willdeep.android.ui.MuseTermTabsDirectory
-import com.willdeep.android.ui.MuseTermTabsScreen
 import com.willdeep.android.ui.SessionDetailScreen
 import com.willdeep.android.ui.theme.WillDeepTheme
 import org.junit.Rule
@@ -83,7 +80,7 @@ class LanRestrictedComposeTest {
     private fun home(
         state: MobileGatewayUiState,
         onSelectSession: (String) -> Unit = {},
-        onOpenMuseTermTabs: () -> Unit = {},
+        onCreateSession: () -> Unit = {},
     ) {
         composeRule.setContent {
             WillDeepTheme {
@@ -91,7 +88,7 @@ class LanRestrictedComposeTest {
                     state = state,
                     versionName = "test",
                     onScanClick = {},
-                    onCreateSession = {},
+                    onCreateSession = onCreateSession,
                     onSelectSession = onSelectSession,
                     onConnect = {},
                     onDisconnect = {},
@@ -104,7 +101,6 @@ class LanRestrictedComposeTest {
                     onWorkspacePickerDismiss = {},
                     onWorkspacePickerRetry = {},
                     onWorkspaceSelected = {},
-                    onOpenMuseTermTabs = onOpenMuseTermTabs,
                 )
             }
         }
@@ -158,74 +154,88 @@ class LanRestrictedComposeTest {
     }
 
     @Test
-    fun museTermControlOpensDirectoryFromItsOwnEntry() {
-        var opened = false
+    fun museTermControlListsTabsDirectlyWithNewTabButtonAndNoSecondaryDirectoryEntry() {
+        val tab = GatewaySession(
+            id = "tab-1",
+            title = "museterm",
+            workspaceName = "MuseTerm",
+            messageCount = 0,
+            isActive = true,
+            isResponding = false,
+            isTerminalTab = true,
+            tabState = MuseTermTabState.Running,
+            agentKind = MuseTermAgentKind.Agy,
+            agentActivity = MuseTermAgentActivity.Working,
+        )
+        var selected: String? = null
+        var creates = 0
         home(
-            restrictedState(canSend = false).copy(
+            restrictedState(canSend = true, canCreate = true, sessions = listOf(tab)).copy(
                 museTermControl = MuseTermControlState(
                     isEnabled = true,
-                    tabsDirectory = MuseTermTabsDirectory(isSupported = true),
+                    hasHostSnapshot = true,
+                    supportsTerminalControl = true,
+                    tabsDirectory = MuseTermTabsDirectory(isSupported = true, hasCurrentSnapshot = true),
                 ),
             ),
-            onOpenMuseTermTabs = { opened = true },
+            onSelectSession = { selected = it },
+            onCreateSession = { creates++ },
         )
-        composeRule.onNodeWithText(session.title).assertIsDisplayed()
-        composeRule.onNodeWithText(appContext.getString(R.string.museterm_tabs_title)).performClick()
-        assertEquals(true, opened)
+        composeRule.onNodeWithText(appContext.getString(R.string.museterm_tabs_title)).assertDoesNotExist()
+        composeRule.onNodeWithText(appContext.getString(R.string.lan_new_chat)).assertDoesNotExist()
+        composeRule.onNodeWithText(appContext.getString(R.string.museterm_new_tab)).performClick()
+        assertEquals(1, creates)
+        composeRule.onNodeWithText("museterm").performClick()
+        assertEquals("tab-1", selected)
     }
 
     @Test
-    fun museTermDirectoryShowsMetadataAndRequiresItsOwnCreatePermission() {
-        val tab = MuseTermTab(
-            id = "tab",
-            title = "Build",
-            state = MuseTermTabState.Running,
-            isSelected = true,
-            agentKind = MuseTermAgentKind.Codex,
+    fun museTermSessionDetailDisplaysCurrentTabProcessAndControlStatus() {
+        val viewModel = MobileGatewayViewModel(appContext)
+        val tab = GatewaySession(
+            id = "tab-1",
+            title = "museterm",
+            workspaceName = "MuseTerm",
+            messageCount = 0,
+            isActive = true,
+            isResponding = false,
+            isTerminalTab = true,
+            tabState = MuseTermTabState.Running,
+            agentKind = MuseTermAgentKind.Agy,
             agentActivity = MuseTermAgentActivity.Working,
         )
-        val directory = mutableStateOf(
-            MuseTermTabsDirectory(
-                isSupported = true,
-                hasCurrentSnapshot = true,
-                result = MuseTermTabsPayload(listOf(tab), canCreate = false, createdTabId = null),
-            ),
-        )
-        val isOnline = mutableStateOf(true)
-        var creates = 0
-        var refreshes = 0
         composeRule.setContent {
             WillDeepTheme {
-                MuseTermTabsScreen(
-                    directory = directory.value,
-                    isOnline = isOnline.value,
-                    status = if (isOnline.value) ConnectionStatus.Connected else ConnectionStatus.Disconnected,
+                SessionDetailScreen(
+                    viewModel = viewModel,
+                    state = restrictedState(canSend = true, sessions = listOf(tab)).copy(
+                        museTermControl = MuseTermControlState(
+                            isEnabled = true,
+                            hasHostSnapshot = true,
+                            supportsTerminalControl = true,
+                            tabsDirectory = MuseTermTabsDirectory(isSupported = true, hasCurrentSnapshot = true),
+                        ),
+                    ),
                     onBack = {},
-                    onConnect = {},
-                    onRefresh = { refreshes++ },
-                    onCreate = { creates++ },
+                    onScan = {},
                 )
             }
         }
-        val create = composeRule.onNodeWithText(appContext.getString(R.string.museterm_tabs_create))
-        create.assertDoesNotExist()
-        composeRule.onNodeWithText("Build").assertIsDisplayed()
-        composeRule.onNodeWithText(appContext.getString(
+        val agentSummary = appContext.getString(
             R.string.museterm_tab_agent_activity,
-            appContext.getString(R.string.museterm_tab_agent_codex),
+            appContext.getString(R.string.museterm_tab_agent_agy),
             appContext.getString(R.string.museterm_tab_agent_working),
-        )).assertIsDisplayed()
-        composeRule.onNodeWithText(appContext.getString(R.string.workspace_picker_refresh_button)).performClick()
-        assertEquals(1, refreshes)
-        composeRule.runOnIdle {
-            directory.value = directory.value.copy(result = directory.value.result?.copy(canCreate = true))
-        }
-        create.performClick()
-        assertEquals(1, creates)
-        composeRule.runOnIdle { isOnline.value = false }
-        create.assertDoesNotExist()
-        composeRule.onNodeWithText("Build").assertDoesNotExist()
-        composeRule.onNodeWithText(appContext.getString(R.string.museterm_tabs_disconnected)).assertIsDisplayed()
+        )
+        composeRule.onNodeWithText(appContext.getString(R.string.museterm_tab_process_label, agentSummary))
+            .assertIsDisplayed()
+        composeRule.onNodeWithText(appContext.getString(R.string.museterm_tab_control_enabled))
+            .assertIsDisplayed()
+        composeRule.onNodeWithText(
+            appContext.getString(
+                R.string.museterm_tab_empty_agent_hint,
+                appContext.getString(R.string.museterm_tab_agent_agy),
+            ),
+        ).assertIsDisplayed()
     }
 
     @Test

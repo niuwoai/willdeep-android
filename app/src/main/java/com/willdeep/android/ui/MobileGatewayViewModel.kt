@@ -76,6 +76,13 @@ internal const val TAB_LIST_REPLY_TIMEOUT_MILLIS = 45_000L
 // Include the Mac CLI's 60-second create budget plus 15 seconds of transport margin.
 internal const val TAB_CREATE_REPLY_TIMEOUT_MILLIS = 75_000L
 
+internal fun lanCreateReplyTimeoutMillis(state: MobileGatewayUiState): Long =
+    if (state.isMuseTermControl && state.museTermControl.tabsDirectory.isSupported) {
+        TAB_CREATE_REPLY_TIMEOUT_MILLIS
+    } else {
+        LAN_CREATE_REPLY_TIMEOUT_MILLIS
+    }
+
 enum class ConnectionStatus {
     Idle,
     Pairing,
@@ -1137,8 +1144,9 @@ class MobileGatewayViewModel(application: Application) : AndroidViewModel(applic
             it.copy(pendingLanCreateId = requestId, lanCreateNotice = LanCreateNotice.Waiting, createdSessionId = null)
         }
         client.sendCommand(restrictedLanCreateEnvelope(requestId))
+        val replyTimeout = lanCreateReplyTimeoutMillis(current)
         lanCreateReplyJob = viewModelScope.launch {
-            delay(LAN_CREATE_REPLY_TIMEOUT_MILLIS)
+            delay(replyTimeout)
             checkLanCreation()
         }
     }
@@ -1279,6 +1287,7 @@ class MobileGatewayViewModel(application: Application) : AndroidViewModel(applic
                 canCreate = false,
                 museTermControl = it.museTermControl.copy(
                     initialSessionId = null,
+                    supportsTerminalControl = false,
                     tabsDirectory = it.museTermControl.tabsDirectory.onDisconnect(),
                 ),
                 lanActiveSessionId = null,

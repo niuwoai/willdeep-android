@@ -59,9 +59,6 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.willdeep.android.mobile.MuseTermAgentActivity
-import com.willdeep.android.mobile.MuseTermAgentKind
-import com.willdeep.android.mobile.MuseTermTabState
 import com.willdeep.android.R
 import com.willdeep.android.mobile.GatewaySession
 import com.willdeep.android.mobile.GatewayWorkspace
@@ -117,7 +114,6 @@ fun HomeScreen(
     onOpenDiagnostics: () -> Unit = {},
     onRemoteComputerIdentityChange: (String, String, String) -> Unit = { _, _, _ -> },
     onCheckLanCreation: () -> Unit = {},
-    onOpenMuseTermTabs: () -> Unit = {},
 ) {
     val isPaired = state.isPaired
     val isConnected = state.status == ConnectionStatus.Connected
@@ -154,7 +150,15 @@ fun HomeScreen(
                         Icon(painter = painterResource(R.drawable.ic_add), contentDescription = null)
                     },
                     text = {
-                        Text(stringResource(if (state.isRestrictedLan) R.string.lan_new_chat else R.string.new_session_button))
+                        Text(
+                            stringResource(
+                                when {
+                                    isControl -> R.string.museterm_new_tab
+                                    state.isRestrictedLan -> R.string.lan_new_chat
+                                    else -> R.string.new_session_button
+                                },
+                            ),
+                        )
                     },
                     containerColor = MaterialTheme.colorScheme.primary,
                     contentColor = MaterialTheme.colorScheme.onPrimary,
@@ -195,7 +199,6 @@ fun HomeScreen(
                     onSelectSession = onSelectSession,
                     onOpenAttention = onOpenAttention,
                     onOpenDiagnostics = onOpenDiagnostics,
-                    onOpenMuseTermTabs = onOpenMuseTermTabs,
                     modifier = Modifier.weight(1f),
                 )
             }
@@ -230,13 +233,26 @@ fun HomeScreen(
 @Composable
 private fun LanCreateStatus(state: MobileGatewayUiState, onCheck: () -> Unit) {
     val isConnected = state.status == ConnectionStatus.Connected
+    val isMuseTerm = state.isMuseTermControl
     val text = when {
-        state.pendingLanCreateId != null && !isConnected -> R.string.lan_create_disconnected
-        state.lanCreateNotice == LanCreateNotice.Waiting -> R.string.lan_create_waiting
-        state.lanCreateNotice == LanCreateNotice.Accepted -> R.string.lan_create_accepted
-        state.lanCreateNotice == LanCreateNotice.Unknown -> R.string.lan_create_unknown
-        state.lanCreateNotice == LanCreateNotice.Rejected -> R.string.lan_create_rejected
-        state.lanCreateNotice == LanCreateNotice.Unavailable -> R.string.lan_create_unavailable
+        state.pendingLanCreateId != null && !isConnected -> {
+            if (isMuseTerm) R.string.museterm_create_disconnected else R.string.lan_create_disconnected
+        }
+        state.lanCreateNotice == LanCreateNotice.Waiting -> {
+            if (isMuseTerm) R.string.museterm_create_waiting else R.string.lan_create_waiting
+        }
+        state.lanCreateNotice == LanCreateNotice.Accepted -> {
+            if (isMuseTerm) R.string.museterm_create_accepted else R.string.lan_create_accepted
+        }
+        state.lanCreateNotice == LanCreateNotice.Unknown -> {
+            if (isMuseTerm) R.string.museterm_create_unknown else R.string.lan_create_unknown
+        }
+        state.lanCreateNotice == LanCreateNotice.Rejected -> {
+            if (isMuseTerm) R.string.museterm_create_rejected else R.string.lan_create_rejected
+        }
+        state.lanCreateNotice == LanCreateNotice.Unavailable -> {
+            if (isMuseTerm) R.string.museterm_create_unavailable else R.string.lan_create_unavailable
+        }
         state.lanCreateNotice == LanCreateNotice.StorageFailed -> R.string.lan_create_storage_failed
         else -> return
     }
@@ -541,7 +557,6 @@ private fun PairedBody(
     onSelectSession: (String) -> Unit,
     onOpenAttention: () -> Unit,
     onOpenDiagnostics: () -> Unit,
-    onOpenMuseTermTabs: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     var selectedFilter by rememberSaveable { mutableStateOf(SessionFilter.All) }
@@ -608,7 +623,7 @@ private fun PairedBody(
             return@Column
         }
         if (state.isMuseTermControl) {
-            MuseTermControlSessions(state, onSelectSession, onOpenMuseTermTabs, Modifier.weight(1f))
+            MuseTermControlSessions(state, onSelectSession, Modifier.weight(1f))
             return@Column
         }
         val attentionCount = state.pendingTools.size + state.patchProposals.size
@@ -759,83 +774,37 @@ private fun MuseTermHostPreparation(state: MobileGatewayUiState, onConnect: () -
 private fun MuseTermControlSessions(
     state: MobileGatewayUiState,
     onSelectSession: (String) -> Unit,
-    onOpenMuseTermTabs: () -> Unit,
     modifier: Modifier,
 ) {
+    val treatsAsTabs = state.museTermControl.tabsDirectory.isSupported ||
+        state.sessions.any { it.isTerminalTab }
     LazyColumn(
         modifier = modifier.fillMaxWidth(),
         contentPadding = PaddingValues(top = 12.dp, bottom = 96.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        if (state.museTermControl.tabsDirectory.isSupported) {
-            item {
-                Surface(
-                    onClick = onOpenMuseTermTabs,
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(18.dp),
-                    color = MaterialTheme.colorScheme.surfaceVariant,
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            text = stringResource(R.string.museterm_tabs_title),
-                            style = MaterialTheme.typography.titleMedium,
-                            modifier = Modifier.weight(1f),
-                        )
-                        Icon(painterResource(R.drawable.ic_chevron_right), contentDescription = null)
-                    }
-                }
-            }
-        }
         if (state.sessions.isEmpty()) {
-            item {
+            item(key = "museterm-empty") {
                 Text(
                     text = stringResource(R.string.museterm_no_chats),
                     style = MaterialTheme.typography.bodyLarge,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(top = 8.dp),
+                )
+            }
+        } else {
+            item(key = "museterm-tabs-header") {
+                Text(
+                    text = stringResource(R.string.museterm_tabs_section_header, state.sessions.size),
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.secondary,
+                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
                 )
             }
         }
         items(state.sessions, key = { it.id }) { session ->
-            val stateLabel = session.tabState?.let {
-                stringResource(when (it) {
-                    MuseTermTabState.Running -> R.string.museterm_tab_running
-                    MuseTermTabState.Exited -> R.string.museterm_tab_exited
-                    MuseTermTabState.Unknown -> R.string.museterm_tab_state_unknown
-                })
-            }
-            val agentName = session.agentKind?.let {
-                stringResource(when (it) {
-                    MuseTermAgentKind.Claude -> R.string.museterm_tab_agent_claude
-                    MuseTermAgentKind.Codex -> R.string.museterm_tab_agent_codex
-                    MuseTermAgentKind.WillDeep -> R.string.museterm_tab_agent_willdeep
-                    MuseTermAgentKind.Agy -> R.string.museterm_tab_agent_agy
-                })
-            }
-            val agentActivity = session.agentActivity?.let {
-                stringResource(when (it) {
-                    MuseTermAgentActivity.Working -> R.string.museterm_tab_agent_working
-                    MuseTermAgentActivity.Idle -> R.string.museterm_tab_agent_idle
-                    MuseTermAgentActivity.Blocked -> R.string.museterm_tab_agent_blocked
-                    MuseTermAgentActivity.Exited -> R.string.museterm_tab_agent_exited
-                    MuseTermAgentActivity.Unknown -> R.string.museterm_tab_agent_unknown
-                })
-            }
-            val agentBadge = when {
-                agentName != null && agentActivity != null -> stringResource(
-                    R.string.museterm_tab_agent_activity,
-                    agentName,
-                    agentActivity,
-                )
-                else -> agentName ?: agentActivity
-            }
-            val metadata = buildList {
-                if (stateLabel != null) add(stateLabel)
-                if (agentBadge != null) add(agentBadge)
-                if (session.isResponding) add(stringResource(R.string.museterm_tab_responding))
-            }.joinToString(" · ")
+            val metadata = session.museTermCardMetadata()
+            val statusColor = session.museTermStatusColor()
             Surface(
                 onClick = { onSelectSession(session.id) },
                 modifier = Modifier.fillMaxWidth(),
@@ -846,8 +815,14 @@ private fun MuseTermControlSessions(
                 Row(
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
+                    Box(
+                        modifier = Modifier
+                            .size(9.dp)
+                            .clip(CircleShape)
+                            .background(statusColor),
+                    )
                     Column(
                         modifier = Modifier.weight(1f),
                         verticalArrangement = Arrangement.spacedBy(4.dp),
@@ -855,7 +830,7 @@ private fun MuseTermControlSessions(
                         Text(
                             text = session.title.ifBlank {
                                 stringResource(
-                                    if (session.isTerminalTab) R.string.museterm_tab_untitled
+                                    if (session.isTerminalTab || treatsAsTabs) R.string.museterm_tab_untitled
                                     else R.string.museterm_untitled_chat,
                                 )
                             },

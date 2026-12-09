@@ -524,6 +524,7 @@ sealed interface GatewayEvent {
         val canCreate: Boolean = false,
         val isMuseTermControl: Boolean = false,
         val supportsMuseTermTabs: Boolean = false,
+        val supportsTerminalControl: Boolean = false,
     ) : GatewayEvent
 
     data class MuseTermTabsUpdated(val commandId: String, val result: MuseTermTabsPayload?) : GatewayEvent
@@ -610,6 +611,7 @@ fun parseGatewayEvent(raw: String): GatewayEvent {
             canCreate = payload.optBoolean("can_create", false),
             isMuseTermControl = payload.opt("museterm_lan") == true && payload.opt("museterm_control") == true,
             supportsMuseTermTabs = payload.opt("museterm_terminal_tabs") == true,
+            supportsTerminalControl = payload.opt("museterm_terminal_control") == true,
         )
         "museterm.tabs.updated" -> {
             val commandId = json.protocolString("command_id") ?: id
