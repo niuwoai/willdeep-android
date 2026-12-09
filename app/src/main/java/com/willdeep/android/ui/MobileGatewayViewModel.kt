@@ -32,6 +32,8 @@ import com.willdeep.android.mobile.GatewayWorktreeFile
 import com.willdeep.android.mobile.InvalidPairingPayloadException
 import com.willdeep.android.mobile.MOBILE_GATEWAY_PROTOCOL_VERSION
 import com.willdeep.android.mobile.MobileGatewayClient
+import com.willdeep.android.mobile.MuseTermTabsOperation
+import com.willdeep.android.mobile.MuseTermTabsPayload
 import com.willdeep.android.mobile.PatchDiff
 import com.willdeep.android.mobile.PatchProposal
 import com.willdeep.android.mobile.PairingPayload
@@ -69,6 +71,10 @@ import java.util.UUID
 
 private const val LAST_RESPONSE_PERSIST_INTERVAL_MILLIS = 60_000L
 private const val LAN_CREATE_REPLY_TIMEOUT_MILLIS = 5_000L
+// Include the Mac CLI's 35-second list budget plus 10 seconds of transport margin.
+internal const val TAB_LIST_REPLY_TIMEOUT_MILLIS = 45_000L
+// Include the Mac CLI's 60-second create budget plus 15 seconds of transport margin.
+internal const val TAB_CREATE_REPLY_TIMEOUT_MILLIS = 75_000L
 
 enum class ConnectionStatus {
     Idle,
@@ -233,6 +239,7 @@ class MobileGatewayViewModel(application: Application) : AndroidViewModel(applic
     private var pairingJob: Job? = null
     private var healthJob: Job? = null
     private var lanCreateReplyJob: Job? = null
+    private var tabsReplyJob: Job? = null
     private var lanSnapshotReceived = false
     private var reconnectRequested = false
     private var heartbeatJob: Job? = null
@@ -972,7 +979,7 @@ class MobileGatewayViewModel(application: Application) : AndroidViewModel(applic
     private fun markDesktopHeartbeatTimedOut() {
         val message = getApplication<Application>().getString(R.string.error_desktop_heartbeat_timeout)
         _state.update {
-            it.copy(
+            it.withTabsDirectory(it.museTermControl.tabsDirectory.onDisconnect()).copy(
                 status = ConnectionStatus.Reconnecting,
                 isTransportConnected = true,
                 errorMessage = message,
@@ -1099,7 +1106,9 @@ class MobileGatewayViewModel(application: Application) : AndroidViewModel(applic
 
     private fun selectLanSession(sessionId: String): Boolean {
         val current = state.value
-        if (current.sessions.none { it.id == sessionId }) return false
+        val knownInSessions = current.sessions.any { it.id == sessionId }
+        val knownInTabs = current.museTermControl.tabsDirectory.result?.tabs?.any { it.id == sessionId } == true
+        if (!knownInSessions && !knownInTabs) return false
         val online = lanSnapshotReceived && current.status == ConnectionStatus.Connected
         if (!online || (current.lanActiveSessionId == sessionId && current.lanSelectionCommandId == null)) {
             _state.update { it.showLanSession(sessionId) }
@@ -1220,14 +1229,58 @@ class MobileGatewayViewModel(application: Application) : AndroidViewModel(applic
             current.status == ConnectionStatus.Connected && current.selectedSessionId == sessionId
     }
 
+    fun refreshMuseTermTabs() = requestMuseTermTabs(MuseTermTabsOperation.List)
+
+    fun createMuseTermTab() = requestMuseTermTabs(MuseTermTabsOperation.Create)
+
+    private fun requestMuseTermTabs(operation: MuseTermTabsOperation) {
+        val current = state.value
+        if (!current.isMuseTermControl || !lanSnapshotReceived || !current.isTransportConnected ||
+            current.status != ConnectionStatus.Connected
+        ) return
+        val directory = current.museTermControl.tabsDirectory
+        val envelope = operation.envelope()
+        val next = directory.begin(operation, envelope)
+        if (next === directory || !_state.compareAndSet(current, current.withTabsDirectory(next))) return
+        tabsReplyJob?.cancel()
+        tabsReplyJob = null
+        if (!client.sendCommand(envelope)) {
+            completeMuseTermTabsRequest(envelope.id, null)
+            return
+        }
+        tabsReplyJob = viewModelScope.launch {
+            val timeout = when (operation) {
+                MuseTermTabsOperation.List -> TAB_LIST_REPLY_TIMEOUT_MILLIS
+                MuseTermTabsOperation.Create -> TAB_CREATE_REPLY_TIMEOUT_MILLIS
+            }
+            delay(timeout)
+            completeMuseTermTabsRequest(envelope.id, null)
+        }
+    }
+
+    private fun completeMuseTermTabsRequest(commandId: String, payload: MuseTermTabsPayload?): Boolean {
+        val current = state.value
+        val directory = current.museTermControl.tabsDirectory
+        val next = directory.complete(commandId, payload)
+        if (next === directory || !_state.compareAndSet(current, current.withTabsDirectory(next))) return false
+        tabsReplyJob?.cancel()
+        tabsReplyJob = null
+        return true
+    }
+
     private fun resetLanConnectionState() {
         lanSnapshotReceived = false
         lanCreateReplyJob?.cancel()
+        tabsReplyJob?.cancel()
+        tabsReplyJob = null
         _state.update {
             if (it.isRestrictedLan) it.copy(
                 canSend = false,
                 canCreate = false,
-                museTermControl = it.museTermControl.copy(initialSessionId = null),
+                museTermControl = it.museTermControl.copy(
+                    initialSessionId = null,
+                    tabsDirectory = it.museTermControl.tabsDirectory.onDisconnect(),
+                ),
                 lanActiveSessionId = null,
                 lanSelectionCommandId = null,
                 pendingSessionSelectionId = null,
@@ -1962,7 +2015,10 @@ fun queueCurrentMessage() {
             }
             is GatewayEvent.RoundTripAccepted -> updateLanSendStatus(event.requestId, event.status)
             is GatewayEvent.Ack -> Unit
+            is GatewayEvent.MuseTermTabsUpdated -> completeMuseTermTabsRequest(event.commandId, event.result)
             is GatewayEvent.Error -> {
+                val commandId = event.replyTo ?: event.commandId
+                if (commandId != null && completeMuseTermTabsRequest(commandId, null)) return true
                 val current = state.value
                 if (event.commandId != null && event.commandId == current.lanSelectionCommandId) {
                     _state.update { it.showLanSession(current.lanActiveSessionId) }
@@ -2430,7 +2486,7 @@ fun queueCurrentMessage() {
             is GatewayEvent.CapabilitiesUpdated -> {
                 _state.update { it.applyCapabilitiesEvent(event) }
             }
-            is GatewayEvent.Raw -> Unit
+            is GatewayEvent.MuseTermTabsUpdated, is GatewayEvent.Raw -> Unit
         }
     }
 
@@ -2639,6 +2695,7 @@ internal fun GatewayEvent.isDesktopHeartbeatEvent(): Boolean {
         GatewayEvent.Disconnected,
         is GatewayEvent.ConnectionClosed,
         is GatewayEvent.ConnectionFailed,
+        is GatewayEvent.MuseTermTabsUpdated,
         is GatewayEvent.Raw -> false
     }
 }

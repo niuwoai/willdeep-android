@@ -321,6 +321,10 @@ data class GatewaySession(
     val workspacePath: String = "",
     val projectId: String? = null,
     val projectName: String? = null,
+    val isTerminalTab: Boolean = false,
+    val tabState: MuseTermTabState? = null,
+    val agentKind: MuseTermAgentKind? = null,
+    val agentActivity: MuseTermAgentActivity? = null,
 )
 
 data class PendingToolApproval(
@@ -519,12 +523,19 @@ sealed interface GatewayEvent {
         val canSend: Boolean = false,
         val canCreate: Boolean = false,
         val isMuseTermControl: Boolean = false,
+        val supportsMuseTermTabs: Boolean = false,
     ) : GatewayEvent
 
+    data class MuseTermTabsUpdated(val commandId: String, val result: MuseTermTabsPayload?) : GatewayEvent
     data class SessionCreated(val requestId: String, val sessionId: String) : GatewayEvent
     data class SessionUpsert(val session: GatewaySession, val commandId: String? = null) : GatewayEvent
     data class Ack(val commandId: String?, val commandType: String, val sessionId: String?) : GatewayEvent
-    data class Error(val commandId: String?, val message: String) : GatewayEvent
+    data class Error(
+        val commandId: String?,
+        val message: String,
+        val code: String? = null,
+        val replyTo: String? = null,
+    ) : GatewayEvent
     data class MessageAppend(val message: GatewayMessage) : GatewayEvent
     data class MessageDelta(val sessionId: String?, val messageId: String?, val text: String) : GatewayEvent
     data class MessageDone(val sessionId: String?, val messageId: String?) : GatewayEvent
@@ -598,10 +609,21 @@ fun parseGatewayEvent(raw: String): GatewayEvent {
             canSend = payload.optBoolean("can_send", false),
             canCreate = payload.optBoolean("can_create", false),
             isMuseTermControl = payload.opt("museterm_lan") == true && payload.opt("museterm_control") == true,
+            supportsMuseTermTabs = payload.opt("museterm_terminal_tabs") == true,
         )
+        "museterm.tabs.updated" -> {
+            val commandId = json.protocolString("command_id") ?: id
+            if (commandId == null) GatewayEvent.Raw(type)
+            else GatewayEvent.MuseTermTabsUpdated(commandId, payload.toMuseTermTabsPayload())
+        }
         "session.upsert" -> GatewayEvent.SessionUpsert(payload.getJSONObject("session").toSession(), id)
         "ack" -> payload.toAckEvent(id, sessionId)
-        "error", "command.error" -> GatewayEvent.Error(id, payload.optString("message", "Unknown gateway error"))
+        "error", "command.error" -> GatewayEvent.Error(
+            id,
+            payload.optString("message", "Unknown gateway error"),
+            payload.protocolString("code"),
+            json.protocolString("command_id"),
+        )
         "message.append" -> GatewayEvent.MessageAppend(payload.toMessage(sessionId))
         "message.delta" -> GatewayEvent.MessageDelta(
             sessionId = sessionId,
@@ -750,6 +772,28 @@ private fun JSONArray?.toWorktrees(): List<GatewayWorktree> {
 }
 
 private fun JSONObject.toSession(): GatewaySession {
+    val rawTabState = optString("tab_state", "").trim()
+    val tabState = when (rawTabState) {
+        "running" -> MuseTermTabState.Running
+        "exited" -> MuseTermTabState.Exited
+        "unknown" -> MuseTermTabState.Unknown
+        else -> null
+    }
+    val agentKind = when (optString("agent_kind", "").trim()) {
+        "claude" -> MuseTermAgentKind.Claude
+        "codex" -> MuseTermAgentKind.Codex
+        "willdeep" -> MuseTermAgentKind.WillDeep
+        "agy" -> MuseTermAgentKind.Agy
+        else -> null
+    }
+    val agentActivity = when (optString("agent_activity", "").trim()) {
+        "working" -> MuseTermAgentActivity.Working
+        "idle" -> MuseTermAgentActivity.Idle
+        "blocked" -> MuseTermAgentActivity.Blocked
+        "exited" -> MuseTermAgentActivity.Exited
+        "unknown" -> MuseTermAgentActivity.Unknown
+        else -> null
+    }
     return GatewaySession(
         id = getString("id"),
         title = optString("title", "Session"),
@@ -760,6 +804,10 @@ private fun JSONObject.toSession(): GatewaySession {
         workspacePath = firstString("workspace_path", "path"),
         projectId = firstString("project_id", "projectId").ifBlank { null },
         projectName = firstString("project_name", "projectName").ifBlank { null },
+        isTerminalTab = optBoolean("is_terminal_tab", false),
+        tabState = tabState,
+        agentKind = agentKind,
+        agentActivity = agentActivity,
     )
 }
 

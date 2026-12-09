@@ -1,6 +1,6 @@
 # WillDeep Android Mobile Gateway Requirements
 
-> Last updated: 2026-12-05 | Android version: v1.29.0-rc2 (build 132) | Protocol: mobile-gateway.v1
+> Last updated: 2026-12-07 | Android version: v1.30.0-rc1 (build 133) | Protocol: mobile-gateway.v1
 
 ## MuseTerm control space
 
@@ -24,6 +24,14 @@
 | Host switch | A newly selected computer starts without the control marker or pending navigation; events from the previous host are ignored. |
 | Permissions | `can_create`/`can_send`, ACK, idempotency and no-auto-resend rules are unchanged; the marker grants no terminal input. |
 | Legacy | Snapshots without the control marker keep the existing restricted or ordinary WillDeep behavior. |
+
+### Mac terminal tab directory
+
+- A fresh authenticated control snapshot must also include the JSON boolean `museterm_terminal_tabs: true` before Android requests the directory. Older control snapshots do not expose the directory.
+- Android sends `museterm.tabs.list` or `museterm.tabs.create` with a unique envelope `id`, `payload: {}` and no `session_id`. It accepts a reply only for the current request on the current connection.
+- `museterm.tabs.updated` returns `payload: {tabs: [{id, title, state, isSelected, agentKind?, agentActivity?}], can_create: boolean, created_tab_id?: uuid}`. Failures use the standard correlated `error` event.
+- Directory `can_create` is a separate Mac authorization, not the snapshot permission for control chats. Only an explicit tap requests creation. Android does not replay a create after an error or disconnect; it can refresh the list to check the outcome.
+- Disconnecting or switching computers clears the entries and the grant. Tab rows show metadata only and do not send terminal input or open a chat. The existing control chats remain separate.
 
 ## LAN-restricted MuseTerm gateway (v1.27.0-rc1)
 

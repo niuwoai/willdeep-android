@@ -1,13 +1,14 @@
 # Product Overview
 
-> Last updated: 2026-12-05 | Current version: v1.29.0-rc2 (build 132)
+> Last updated: 2026-12-07 | Current version: v1.30.0-rc1 (build 133)
 
 ## MuseTerm Control
 
 - A MuseTerm host can present a dedicated chat space by setting both `museterm_lan` and `museterm_control` to `true` in its restricted snapshot. The space shows the paired computer and its granted chats. The conversation uses the existing text composer and host-granted permissions.
 - After QR pairing, the phone opens the host-selected chat once when it appears in the first control snapshot. Users can return to the chat list and request new chats when the host grants `can_create`. Reconnecting or selecting a saved computer keeps navigation under the user's control.
 - `MTR1:` shows connection and chat preparation status until the first host snapshot. Older MuseTerm hosts use the existing restricted view. Ordinary WillDeep pairings retain the existing workspace experience.
-- The control space uses the native Material 3 colors and type scale, the same computer picker, a single chat list, and English and Simplified Chinese resources. While a host prepares a chat the phone shows progress, with a reconnect action if the connection ends.
+- The control space uses native Material 3 colors and typography, the same computer picker, and English and Simplified Chinese resources. While a host prepares a chat the phone shows progress, with a reconnect action if the connection ends.
+- An authenticated control snapshot with `museterm_terminal_tabs:true` enables the Mac terminal tab directory. The directory displays titles, terminal state, the selection on Mac, and optional AI metadata. It uses `museterm.tabs.list` and `museterm.tabs.create` with empty payloads and no `session_id`. A correlated `museterm.tabs.updated` returns the current list and separate `can_create` permission. The gateway reports failures through the standard `error` event. The phone clears both the list and its permission on disconnect or host change. Directory rows are read-only and control chats have a separate entry.
 
 ## Internet pairing (MTR1)
 
