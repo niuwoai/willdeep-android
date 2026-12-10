@@ -65,6 +65,16 @@
     <string name="composer_queue_button">加入队列</string>
     <string name="shared_message_loaded_log">已将分享文本载入“询问 WillDeep”。</string>
     <string name="conversation_empty">还没有对话消息。</string>
+    <string name="suggestion_prompt_title">试试这些开场白</string>
+    <string name="suggestion_label_agent">Agent 对话</string>
+    <string name="suggestion_label_shell">终端标签</string>
+    <string name="suggestion_agent_1">当前项目是什么状态？</string>
+    <string name="suggestion_agent_2">总结一下当前工作区的改动。</string>
+    <string name="suggestion_agent_3">检查最近的提交，指出可能的风险。</string>
+    <string name="suggestion_agent_4">帮我规划一下这个项目的下一步。</string>
+    <string name="suggestion_shell_1">上一条命令的输出是什么？</string>
+    <string name="suggestion_shell_2">查看当前目录，总结一下这里有什么。</string>
+    <string name="suggestion_shell_3">显示日志文件的最新几条记录。</string>
     <string name="message_role_user">你</string>
     <string name="message_role_assistant">WillDeep</string>
     <string name="message_role_system">系统</string>

@@ -65,6 +65,16 @@
     <string name="composer_queue_button">Queue message</string>
     <string name="shared_message_loaded_log">Shared text loaded into Ask WillDeep.</string>
     <string name="conversation_empty">No conversation messages yet.</string>
+    <string name="suggestion_prompt_title">Try one of these to start</string>
+    <string name="suggestion_label_agent">Agent conversation</string>
+    <string name="suggestion_label_shell">Terminal tab</string>
+    <string name="suggestion_agent_1">What is the current status of this project?</string>
+    <string name="suggestion_agent_2">Summarize the changes in the current workspace.</string>
+    <string name="suggestion_agent_3">Review recent commits and point out any risks.</string>
+    <string name="suggestion_agent_4">Help me plan the next step for this project.</string>
+    <string name="suggestion_shell_1">What is the output of the last command?</string>
+    <string name="suggestion_shell_2">Check the current directory and summarize what is here.</string>
+    <string name="suggestion_shell_3">Show recent entries of the log file.</string>
     <string name="message_role_user">You</string>
     <string name="message_role_assistant">WillDeep</string>
     <string name="message_role_system">System</string>

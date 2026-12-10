@@ -70,6 +70,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -282,6 +283,17 @@ fun SessionDetailScreen(
                                 EmptyDetailStateText(emptyText)
                             } else {
                                 EmptyDetailState(R.string.conversation_empty)
+                            }
+                        }
+                        if (state.status == ConnectionStatus.Connected && !isResponding) {
+                            item(key = "suggestions") {
+                                SuggestionPrompt(
+                                    isShell = isControl && isMuseTermTab && activeSession?.agentKind == null,
+                                    onPick = { text ->
+                                        viewModel.updateMessage(text)
+                                        viewModel.sendMessage()
+                                    },
+                                )
                             }
                         }
                     } else {
@@ -498,6 +510,63 @@ private fun EmptyDetailStateText(text: String) {
             color = MaterialTheme.colorScheme.secondary,
             modifier = Modifier.padding(14.dp),
         )
+    }
+}
+
+@Composable
+private fun SuggestionPrompt(
+    isShell: Boolean,
+    onPick: (String) -> Unit,
+) {
+    val titleRes = if (isShell) R.string.suggestion_label_shell else R.string.suggestion_label_agent
+    val promptRes = if (isShell) listOf(R.string.suggestion_shell_1, R.string.suggestion_shell_2, R.string.suggestion_shell_3)
+        else listOf(R.string.suggestion_agent_1, R.string.suggestion_agent_2, R.string.suggestion_agent_3, R.string.suggestion_agent_4)
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(
+            text = stringResource(R.string.suggestion_prompt_title),
+            style = MaterialTheme.typography.labelLarge,
+            fontWeight = FontWeight.SemiBold,
+            color = MaterialTheme.colorScheme.secondary,
+        )
+        promptRes.forEach { res ->
+            SuggestionChip(
+                labelRes = res,
+                categoryRes = titleRes,
+                onPick = onPick,
+            )
+        }
+    }
+}
+
+@Composable
+private fun SuggestionChip(
+    labelRes: Int,
+    categoryRes: Int,
+    onPick: (String) -> Unit,
+) {
+    val label = stringResource(labelRes)
+    val category = stringResource(categoryRes)
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceVariant,
+        shape = RoundedCornerShape(16.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .clickable { onPick(label) },
+    ) {
+        Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.height(2.dp))
+            Text(
+                text = category,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.outline,
+            )
+        }
     }
 }
 
