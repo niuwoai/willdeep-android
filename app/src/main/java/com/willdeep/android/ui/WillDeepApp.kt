@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.AssistChip
@@ -54,6 +55,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.Alignment
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -332,89 +334,121 @@ internal fun ConversationMessageRow(message: GatewayMessage) {
         "system" -> stringResource(R.string.message_role_system)
         else -> stringResource(R.string.message_role_other)
     }
+    val isUser = message.role == "user"
+    val isAssistant = message.role == "assistant"
+    val alignment = when {
+        isUser -> Alignment.End
+        else -> Alignment.Start
+    }
     val containerColor = when (message.role) {
         "user" -> MaterialTheme.colorScheme.primaryContainer
-        "assistant" -> MaterialTheme.colorScheme.surface
+        "assistant" -> MaterialTheme.colorScheme.surfaceVariant
         "system" -> MaterialTheme.colorScheme.tertiaryContainer
         else -> MaterialTheme.colorScheme.surfaceVariant
     }
-    Surface(
-        color = containerColor,
-        shape = RoundedCornerShape(18.dp),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)),
+    val contentColor = when (message.role) {
+        "user" -> MaterialTheme.colorScheme.onPrimaryContainer
+        "assistant" -> MaterialTheme.colorScheme.onSurfaceVariant
+        "system" -> MaterialTheme.colorScheme.onTertiaryContainer
+        else -> MaterialTheme.colorScheme.onSurfaceVariant
+    }
+    val bubbleShape = if (isUser) {
+        RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp, bottomStart = 18.dp, bottomEnd = 4.dp)
+    } else {
+        RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp, bottomStart = 4.dp, bottomEnd = 18.dp)
+    }
+
+    Column(
         modifier = Modifier.fillMaxWidth(),
+        horizontalAlignment = alignment,
     ) {
-        Column(
-            modifier = Modifier.padding(18.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+        Surface(
+            color = containerColor,
+            contentColor = contentColor,
+            shape = bubbleShape,
+            shadowElevation = if (isAssistant || isUser) 1.dp else 0.dp,
+            modifier = Modifier.widthIn(max = 300.dp),
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+            Column(
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Text(roleLabel, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
-                if (message.isStreaming) {
-                    Surface(color = MaterialTheme.colorScheme.primaryContainer, shape = RoundedCornerShape(8.dp)) {
-                        Text(
-                            stringResource(R.string.message_streaming),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                        )
-                    }
-                }
-            }
-            if (message.imageUrls.isNotEmpty()) {
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    message.imageUrls.take(6).forEach { url ->
-                        coil.compose.AsyncImage(
-                            model = url,
-                            contentDescription = null,
-                            modifier = Modifier
-                                .size(120.dp)
-                                .clip(MaterialTheme.shapes.small),
-                        )
-                    }
-                }
-            }
-            if (message.content.isNotBlank()) {
-                MarkdownText(
-                    text = message.content,
-                    style = MaterialTheme.typography.bodyLarge,
-                )
-            } else if (message.imageUrls.isEmpty()) {
-                val placeholder = when {
-                    message.activity == GatewayMessageActivity.Thinking -> R.string.message_thinking_content
-                    message.activity == GatewayMessageActivity.Tool -> R.string.message_tool_activity_content
-                    message.isStreaming -> R.string.message_waiting_visible_content
-                    else -> R.string.message_empty_content
-                }
-                Text(
-                    text = stringResource(placeholder),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.outline,
-                )
-                if (message.rawContentPreview.isNotBlank()) {
-                    Surface(
-                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.72f),
-                        shape = MaterialTheme.shapes.extraSmall,
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(10.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+                ) {
+                    Text(
+                        roleLabel,
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        color = contentColor,
+                    )
+                    if (message.isStreaming) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.primaryContainer,
+                            shape = RoundedCornerShape(8.dp),
                         ) {
                             Text(
-                                text = stringResource(R.string.message_raw_body_label),
+                                stringResource(R.string.message_streaming),
                                 style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.outline,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
                             )
-                            Text(
-                                text = message.rawContentPreview,
-                                style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
-                                color = MaterialTheme.colorScheme.onSurface,
+                        }
+                    }
+                }
+                if (message.imageUrls.isNotEmpty()) {
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        message.imageUrls.take(6).forEach { url ->
+                            coil.compose.AsyncImage(
+                                model = url,
+                                contentDescription = null,
+                                modifier = Modifier
+                                    .size(120.dp)
+                                    .clip(MaterialTheme.shapes.small),
                             )
+                        }
+                    }
+                }
+                if (message.content.isNotBlank()) {
+                    MarkdownText(
+                        text = message.content,
+                        style = MaterialTheme.typography.bodyLarge.copy(color = contentColor),
+                    )
+                } else if (message.imageUrls.isEmpty()) {
+                    val placeholder = when {
+                        message.activity == GatewayMessageActivity.Thinking -> R.string.message_thinking_content
+                        message.activity == GatewayMessageActivity.Tool -> R.string.message_tool_activity_content
+                        message.isStreaming -> R.string.message_waiting_visible_content
+                        else -> R.string.message_empty_content
+                    }
+                    Text(
+                        text = stringResource(placeholder),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.outline,
+                    )
+                    if (message.rawContentPreview.isNotBlank()) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.72f),
+                            shape = MaterialTheme.shapes.extraSmall,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.message_raw_body_label),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.outline,
+                                )
+                                Text(
+                                    text = message.rawContentPreview,
+                                    style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                )
+                            }
                         }
                     }
                 }
